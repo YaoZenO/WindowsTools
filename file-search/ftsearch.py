@@ -35,7 +35,7 @@ import zlib
 from pathlib import Path
 
 APP_TITLE = "本地全文检索"
-APP_VERSION = "2.1"
+APP_VERSION = "1.0"
 SCHEMA_VERSION = "2"
 
 IS_WINDOWS = sys.platform.startswith("win")
@@ -1998,6 +1998,22 @@ def _draw_icon(canvas, name, x, y, size, color, width=1.5, bg=None):
                             anchor="nw")
 
 
+def _inline_hint(parent, text, bg=None, font_size=9, padx=4):
+    """在标题旁边放一个小小的灰色感叹号，鼠标停上去解释这块是干什么的。
+
+    只用在标题上：按钮上再挂一个感叹号会挤成一排小符号，反而更乱，
+    按钮的解释挂在按钮自己的 Tooltip 上。
+    """
+    label = tk.Label(parent, text=u"!", bg=bg or Theme.CARD,
+                     fg=Theme.FAINT, font=_font(font_size, "bold"),
+                     cursor="hand2")
+    label.pack(side="left", padx=(padx, 0))
+    label.bind("<Enter>", lambda event: label.configure(fg=Theme.MUTED))
+    label.bind("<Leave>", lambda event: label.configure(fg=Theme.FAINT))
+    Tooltip(label, text)
+    return label
+
+
 class Tooltip:
     """鼠标停一会儿弹出的说明。
 
@@ -3061,8 +3077,10 @@ class SearchWindow:
         field_wrap = tk.Frame(page, bg=Theme.BG, height=40)
         field_wrap.pack(fill="x")
         field_wrap.pack_propagate(False)
+        # pad=1 是给描边留的一条缝：内层 Frame 是矩形，压在 0 上会把上下两条
+        # 1px 边框整条盖掉，只剩左右两端露着，看着就是"一半灰一半蓝"
         self.field = RoundPanel(field_wrap, radius=Theme.RADIUS_FIELD,
-                                fill=Theme.FIELD, under=Theme.BG, pad=0,
+                                fill=Theme.FIELD, under=Theme.BG, pad=1,
                                 pad_x=Theme.RADIUS_FIELD,
                                 border=Theme.FIELD_BORDER, shadow=False)
         self.field.pack(fill="both", expand=True)
@@ -3111,6 +3129,10 @@ class SearchWindow:
         head.pack(fill="x", pady=(0, 12))
         tk.Label(head, text=u"索引文件夹", bg=Theme.CARD, fg=Theme.TEXT,
                  font=_font(11, "bold")).pack(side="left")
+        _inline_hint(head, u"检索只在这几个文件夹里进行。每个文件夹后面括号里是"
+                            u"已收录的文档篇数。\n\n"
+                            u"文件夹里的文件不会被复制或移动，索引只是记住它们的位置"
+                            u"和正文片段。")
         self.folder_count = tk.Label(head, text="", bg=Theme.CARD,
                                      fg=Theme.FAINT, font=_font(10))
         self.folder_count.pack(side="right")
@@ -3121,15 +3143,22 @@ class SearchWindow:
         self.btn_add = RoundButton(actions, u"添加文件夹", self.choose_folder,
                                    kind="primary", height=34, under=Theme.CARD)
         self.btn_add.pack(side="top", fill="x")
+        Tooltip(self.btn_add, u"选一个文件夹加进索引。第一次会把里面的文档全部读一遍，"
+                              u"之后只处理改动过的文件。")
 
         second = tk.Frame(actions, bg=Theme.CARD)
         second.pack(side="top", fill="x", pady=(8, 0))
         self.btn_refresh = RoundButton(second, u"更新索引", self.reindex_selected,
                                        height=32, under=Theme.CARD)
         self.btn_refresh.pack(side="left", fill="x", expand=True)
+        Tooltip(self.btn_refresh, u"重新扫一遍选中的文件夹：新加的文件补进来，"
+                                  u"改过的重新抽取正文，没动过的直接跳过。\n\n"
+                                  u"只读文件，不会修改它们。")
         self.btn_remove = RoundButton(second, u"移除", self.remove_selected,
                                       height=32, under=Theme.CARD)
         self.btn_remove.pack(side="left", fill="x", expand=True, padx=(8, 0))
+        Tooltip(self.btn_remove, u"把这个文件夹从索引里去掉，只是不再搜它，"
+                                 u"文件夹和里面的文件都还在原处。")
 
         holder = tk.Frame(side.inner, bg=Theme.CARD)
         holder.pack(fill="both", expand=True)
@@ -3297,17 +3326,10 @@ class SearchWindow:
         db_title = tk.Label(db_head, text=u"索引库", bg=Theme.CARD, fg=Theme.TEXT,
                             font=_font(11, "bold"), anchor="w")
         db_title.pack(side="left")
-        # 一个裸的感叹号，跟正文同底色、比标题小一号，紧贴标题：
-        # 前面做成带圆底的图标时又大又灰，像另一个按钮，反而抢注意力
-        hint = tk.Label(db_head, text=u"!", bg=Theme.CARD, fg=Theme.FAINT,
-                        font=_font(9, "bold"), cursor="hand2")
-        hint.pack(side="left", padx=(4, 0))
-        hint.bind("<Enter>", lambda event: hint.configure(fg=Theme.MUTED))
-        hint.bind("<Leave>", lambda event: hint.configure(fg=Theme.FAINT))
-        Tooltip(hint, u"索引库是本机的一个数据库文件，只记录哪些文件夹已经建过索引、"
-                       u"每篇文档的位置和正文片段。\n\n"
-                       u"它不会复制或移动你的原文件，删掉它只是让检索结果变空，"
-                       u"原文件仍在原处。")
+        _inline_hint(db_head, u"索引库是本机的一个数据库文件，只记录哪些文件夹已经建过索引、"
+                              u"每篇文档的位置和正文片段。\n\n"
+                              u"它不会复制或移动你的原文件，删掉它只是让检索结果变空，"
+                              u"原文件仍在原处。")
         self.db_label = tk.Label(db_head, text="", bg=Theme.CARD, fg=Theme.FAINT,
                                  font=_font(10), anchor="e")
         self.db_label.pack(side="right")
@@ -3317,6 +3339,8 @@ class SearchWindow:
                                       font=_font(10), anchor="w", justify="left",
                                       wraplength=620)
         self.db_path_label.pack(fill="x", pady=(6, 12))
+        Tooltip(self.db_path_label, u"上面这一行就是索引库文件的位置，"
+                                    u"整个索引就只有这一个文件。", delay=500)
 
         buttons = tk.Frame(db_card.inner, bg=Theme.CARD)
         buttons.pack(fill="x")
