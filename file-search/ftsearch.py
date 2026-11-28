@@ -50,7 +50,16 @@ def _default_data_dir():
 
     Linux 上（含银河麒麟、中标麒麟、Ubuntu）若把库写在程序目录里，
     程序放在只读位置或多人共用目录时会失败，所以按 XDG 规范放到用户主目录下。
+
+    绿色版例外：打包后的 exe 旁边如果有 data 目录，就只往那里写，一个字节都不
+    落到系统目录，整个文件夹拷走就能带着走。
     """
+    try:
+        exe_dir = Path(sys.executable).resolve().parent
+    except Exception:
+        exe_dir = BASE_DIR
+    if getattr(sys, "frozen", False) and (exe_dir / "data").is_dir():
+        return exe_dir / "data"
     if IS_WINDOWS:
         base = os.environ.get("LOCALAPPDATA") or str(BASE_DIR)
     elif IS_MACOS:
@@ -86,7 +95,20 @@ MAX_PDF_PAGES = 300
 
 # 便携依赖：若脚本同级目录下存在 lib\pypdf（离线解压好的库），优先从那里加载。
 # 这样 Win7 机器不需要联网、不需要 pip，也不会污染系统 Python 的 site-packages。
-_VENDOR_LIB = Path(__file__).resolve().parent / "lib"
+def _vendor_root():
+    """打包后依赖库里放哪儿。
+
+    PyInstaller 会把 --add-data 放进去的东西解到 sys._MEIPASS（onefile 是临时
+    目录，onedir 是 exe 旁边的 _internal），这时候 __file__ 已经不是真实路径了，
+    照着脚本目录找 lib 会落空。
+    """
+    base = getattr(sys, "_MEIPASS", None)
+    if base:
+        return Path(base) / "lib"
+    return Path(__file__).resolve().parent / "lib"
+
+
+_VENDOR_LIB = _vendor_root()
 if _VENDOR_LIB.is_dir():
     sys.path.insert(0, str(_VENDOR_LIB))
 
@@ -4069,6 +4091,14 @@ def run_gui():
 
 
 def main():
+    # 打包成窗口程序后 stdout / stderr 是 None，任何一句 print 都会炸；
+    # 命令行模式（index / search / stats）在打包版里也用不上了，直接兜住
+    if sys.stdout is None:
+        import io
+        sys.stdout = io.StringIO()
+    if sys.stderr is None:
+        import io as _io
+        sys.stderr = _io.StringIO()
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:

@@ -5,6 +5,9 @@ __pycache__/
 .venv/
 venv/
 
+# 构建虚拟环境
+.buildenv/
+
 # 构建、截图等中间产物
 _build/
 _dist/
