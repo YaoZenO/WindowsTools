@@ -88,6 +88,11 @@ check("导航高亮跟随",
 win.show_page("settings")
 settle()
 check("设置页不再有风格切换", not hasattr(win, "seg_style"))
+check("圆角是一把尺子：卡片 > 输入框 > 按钮",
+      ftsearch.Theme.RADIUS_CARD > ftsearch.Theme.RADIUS_FIELD
+      > ftsearch.Theme.RADIUS_CTRL,
+      (ftsearch.Theme.RADIUS_CARD, ftsearch.Theme.RADIUS_FIELD,
+       ftsearch.Theme.RADIUS_CTRL))
 win.show_page("search")
 settle()
 
@@ -133,6 +138,26 @@ check("换主题后结果仍在", len(win.results) > 0)
 win._apply_theme(mode="light")
 settle()
 check("回到浅色", ftsearch.Theme.MODE == "light")
+
+# ---- 分段控件的选中块要滑动，不是瞬移 ----
+top = tk.Toplevel(root)
+top.attributes("-alpha", 0.0)
+seg = ftsearch.Segmented(top, (("a", u"A"), ("b", u"B")), "a")
+seg.pack()
+root.update()
+start_x = seg._pill_x
+class _Click(object):
+    x = seg.seg_width + 5      # 点在第二格上
+seg._on_click(_Click())
+root.update()
+mid_x = seg._pill_x
+for _ in range(40):
+    root.update()
+    time.sleep(0.005)
+check("选中块是滑过去的", start_x < mid_x < 2 + seg.seg_width,
+      (start_x, mid_x, 2 + seg.seg_width))
+check("滑动到位", abs(seg._pill_x - (2 + seg.seg_width)) < 1.5, seg._pill_x)
+top.destroy()
 
 # ---- 忙碌态 ----
 win._set_busy(True)

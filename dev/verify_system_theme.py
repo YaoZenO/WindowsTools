@@ -82,7 +82,12 @@ check("当前系统浅色时浅色片被选中",
 check("窗口明暗开关只在侧边栏", win.seg_mode is not None)
 
 # 点深色片：系统变深，窗口跟着变深
+# 点击本身必须立刻返回：以前这里同步广播 WM_SETTINGCHANGE，要等所有窗口
+# 回消息，最多卡 2 秒
+_t0 = time.perf_counter()
 win.tiles["dark"].command("dark")
+_click_ms = (time.perf_counter() - _t0) * 1000
+check("点外观按钮立刻返回", _click_ms < 80, "%.0f ms" % _click_ms)
 ok = pump(lambda: ftsearch.Theme.MODE == "dark" and win._ready)
 check("系统被写成深色", state["dark"] is True)
 check("窗口明暗跟随系统", ftsearch.Theme.MODE == "dark", ftsearch.Theme.MODE)

@@ -1124,8 +1124,8 @@ class Theme:
     # 卡片 16 / 控件 10 / 输入框 12 / 导航 10：整套是同一把尺子，
     # 内层取外层减间隙，看起来才是同心的。
     METRICS = {
-        "mac": {"RADIUS_CARD": 18, "RADIUS_CTRL": 10, "RADIUS_FIELD": 13,
-                "RADIUS_NAV": 10, "RADIUS_INNER": 12,
+        "mac": {"RADIUS_CARD": 18, "RADIUS_CTRL": 12, "RADIUS_FIELD": 14,
+                "RADIUS_NAV": 12, "RADIUS_INNER": 12,
                 "PAD_CARD": 16, "GAP": 14, "ROW_H": 34,
                 "NAV_W": 216, "USE_ZEBRA": False, "CORNER_N": 2.6,
                 "SHADOW_DROP": 3},
@@ -1156,6 +1156,21 @@ Theme.apply("mac", "light")
 
 
 _RGB_CACHE = {}
+
+
+def _under_of(widget, fallback=None):
+    """取一个控件的底色，取不到可用的十六进制值就退回主题色。
+
+    Toplevel 没显式设过 bg 时 cget 返回的是 "SystemButtonFace" 这种系统色名，
+    _rgb() 认不了它，硬用会在生成贴图时炸掉。
+    """
+    try:
+        value = widget.cget("bg")
+    except Exception:
+        value = None
+    if isinstance(value, str) and value.startswith("#") and len(value) in (4, 7):
+        return value
+    return fallback or getattr(Theme, "BG", "#FFFFFF")
 
 
 def _rgb(color):
@@ -1405,7 +1420,7 @@ class RoundPanel(_BASE_FRAME):
     def __init__(self, master, radius=None, fill=None, under=None, pad=None,
                  border=None, auto_height=False, shadow=None, **kwargs):
         try:
-            under = under if under is not None else master.cget("bg")
+            under = under if under is not None else _under_of(master)
         except Exception:
             under = Theme.BG
         fill = fill or Theme.CARD
@@ -1547,10 +1562,7 @@ class RoundButton(_BASE_CANVAS):
         import tkinter.font as tkfont
 
         if under is None:
-            try:
-                under = master.cget("bg")
-            except Exception:
-                under = Theme.BG
+            under = _under_of(master, Theme.BG)
         self._font = tkfont.Font(family=_ui_font_family or "TkDefaultFont",
                                  size=font_size)
         text_width = self._font.measure(text) if text else 0
@@ -1644,7 +1656,7 @@ class RoundButton(_BASE_CANVAS):
             self._keep.append(image)
 
         # 按下时内容整体下沉 1px：手指按下去的那种反馈，比只换底色更有实感
-        sink = 1 if self._state == "press" else 0
+        sink = 2 if self._state == "press" else 0
 
         if self.icon and self.text:
             icon_size = max(15, min(17, self._height - 16))
@@ -1673,10 +1685,7 @@ class Segmented(_BASE_CANVAS):
         import tkinter.font as tkfont
 
         if under is None:
-            try:
-                under = master.cget("bg")
-            except Exception:
-                under = Theme.BG
+            under = _under_of(master, Theme.BG)
         self._font = tkfont.Font(family=_ui_font_family or "TkDefaultFont",
                                  size=font_size)
         self.icons = list(icons or [])
@@ -1695,12 +1704,23 @@ class Segmented(_BASE_CANVAS):
         self.box_height = height
         self.under = under
         self._keep = []
+        self._pill_item = None
+        self._pill_x = None
+        self._slide_job = None
         self.bind("<Button-1>", self._on_click)
         self._render()
 
     def set_value(self, value):
+        if value == self.value:
+            return
         self.value = value
         self._render()
+
+    def _index_of(self, key):
+        for index, (name, _) in enumerate(self.options):
+            if name == key:
+                return index
+        return 0
 
     def _on_click(self, event):
         index = int(event.x // max(1, self.seg_width))
@@ -1708,12 +1728,47 @@ class Segmented(_BASE_CANVAS):
         key = self.options[index][0]
         if key == self.value:
             return
+        start = self._pill_x if self._pill_x is not None else 2 + self._index_of(self.value) * self.seg_width
         self.value = key
-        self._render()
+        # 先按旧位置画一遍，再把白块滑到新格，滑完整体重画（换图标颜色）
+        self._render(pill_x=start)
+        self._slide_pill(2 + index * self.seg_width)
         if self.command:
             self.command(key)
 
-    def _render(self):
+    def _slide_pill(self, target):
+        """选中块从旧格滑到新格。块是贴图，移动只要改坐标，不重建。"""
+        if self._pill_item is None:
+            self._render()
+            return
+        if self._slide_job is not None:
+            try:
+                self.after_cancel(self._slide_job)
+            except Exception:
+                pass
+            self._slide_job = None
+        start = self._pill_x if self._pill_x is not None else target
+        steps = 7
+
+        def step(index):
+            self._slide_job = None
+            try:
+                if not self.winfo_exists():
+                    return
+                t = index / float(steps)
+                eased = 1.0 - (1.0 - t) ** 2
+                self._pill_x = start + (target - start) * eased
+                self.coords(self._pill_item, self._pill_x, 2)
+            except Exception:
+                return
+            if index < steps:
+                self._slide_job = self.after(13, lambda: step(index + 1))
+            else:
+                self._render()
+
+        step(1)
+
+    def _render(self, pill_x=None):
         self.delete("all")
         self._keep = []
         width = self.seg_width * len(self.options) + 4
@@ -1734,7 +1789,10 @@ class Segmented(_BASE_CANVAS):
                 block = _rounded_photo(self.seg_width - 2, height - 4,
                                        inner_radius, Theme.SEG_ON, Theme.SEG_BG)
                 if block is not None:
-                    self.create_image(x1 + 1, 2, image=block, anchor="nw")
+                    draw_x = x1 + 1 if pill_x is None else pill_x
+                    self._pill_item = self.create_image(draw_x, 2, image=block,
+                                                        anchor="nw")
+                    self._pill_x = draw_x
                     self._keep.append(block)
             if self.icons:
                 icon = self.icons[index]
@@ -1928,10 +1986,7 @@ def _draw_icon(canvas, name, x, y, size, color, width=1.5, bg=None):
     if not _TK_OK:
         return
     if bg is None:
-        try:
-            bg = canvas.cget("bg")
-        except Exception:
-            bg = Theme.BG
+        bg = _under_of(canvas, Theme.BG)
     image = _icon_photo(name, size, color, bg, width)
     if image is not None:
         canvas.create_image(int(round(x)), int(round(y)), image=image,
@@ -2028,10 +2083,7 @@ class NavItem(_BASE_CANVAS):
         import tkinter.font as tkfont
 
         if under is None:
-            try:
-                under = master.cget("bg")
-            except Exception:
-                under = Theme.SIDEBAR
+            under = _under_of(master, Theme.SIDEBAR)
         self._font = tkfont.Font(family=_ui_font_family or "TkDefaultFont",
                                  size=font_size)
         _BASE_CANVAS.__init__(self, master, width=width, height=height,
@@ -2118,10 +2170,7 @@ class AppearanceTile(_BASE_CANVAS):
     def __init__(self, master, mode, command, active=False, under=None,
                  width=360, height=224, **kwargs):
         if under is None:
-            try:
-                under = master.cget("bg")
-            except Exception:
-                under = Theme.BG
+            under = _under_of(master, Theme.BG)
         _BASE_CANVAS.__init__(self, master, width=width, height=height,
                               bg=under, highlightthickness=0, bd=0,
                               cursor="hand2", **kwargs)
@@ -2649,16 +2698,27 @@ def system_theme_is_dark():
 
 
 def _broadcast_color_change():
-    """告诉所有窗口「配色变了」。个别机器上任务栏不跟随，重启资源管理器即可。"""
+    """告诉所有窗口「配色变了」。个别机器上任务栏不跟随，重启资源管理器即可。
+
+    必须扔到后台线程：这是 HWND_BROADCAST，主线程同步调就会一个一个等
+    所有顶层窗口回消息，超时上限 2 秒——点一下外观「卡住几秒」就是这么来的。
+    """
+    def work():
+        try:
+            import ctypes
+            result = ctypes.c_ulong()
+            ctypes.windll.user32.SendMessageTimeoutW(
+                0xFFFF,             # HWND_BROADCAST
+                0x001A,             # WM_SETTINGCHANGE
+                0, u"ImmersiveColorSet",
+                0x0002,             # SMTO_ABORTIFHUNG
+                2000, ctypes.byref(result))
+        except Exception:
+            pass
+
     try:
-        import ctypes
-        result = ctypes.c_ulong()
-        ctypes.windll.user32.SendMessageTimeoutW(
-            0xFFFF,             # HWND_BROADCAST
-            0x001A,             # WM_SETTINGCHANGE
-            0, u"ImmersiveColorSet",
-            0x0002,             # SMTO_ABORTIFHUNG
-            2000, ctypes.byref(result))
+        import threading
+        threading.Thread(target=work, daemon=True).start()
     except Exception:
         pass
 
@@ -2958,6 +3018,7 @@ class SearchWindow:
         sub = tk.Label(text, text=subtitle, bg=Theme.BG, fg=Theme.MUTED,
                        font=_font(10), anchor="w", justify="left")
         sub.pack(fill="x", pady=(4, 0))
+        parent.subtitle_label = sub
         if trailing is not None:
             holder = tk.Frame(head, bg=Theme.BG)
             holder.pack(side="right", anchor="n")
@@ -3184,17 +3245,18 @@ class SearchWindow:
         target_dark = (mode == "dark")
         if system_theme_is_dark() == target_dark:
             return
+        # 先把选中态画出来：这一刻用户已经点到了，界面要立刻给回应，
+        # 不能等注册表写完、系统刷完才开始动
+        if "theme" in self.pages:
+            for key, tile in self.tiles.items():
+                tile.set_active(key == mode)
         if not set_system_theme(target_dark):
             self.update_status(u"切换失败：可能是权限被限制")
+            self._refresh_theme_page()
             return
         done = u"系统已切到%s模式" % (u"深色" if target_dark else u"浅色")
-
-        def apply():
-            self._apply_theme(mode=mode)
-            self.update_status(done)
-
-        # 点的是预览片本身，等这次事件走完再拆界面重建
-        self.root.after(10, apply)
+        self.update_status(u"正在切换系统外观…")
+        self.root.after(10, lambda: self._apply_theme(mode=mode, note=done))
 
     def toggle_system_theme(self):
         """旧入口，留给验证脚本与命令行：在深浅之间翻一下。"""
@@ -3223,16 +3285,20 @@ class SearchWindow:
 
         db_head = tk.Frame(db_card.inner, bg=Theme.CARD)
         db_head.pack(fill="x")
-        tk.Label(db_head, text=u"索引库", bg=Theme.CARD, fg=Theme.TEXT,
-                 font=_font(11, "bold"), anchor="w").pack(side="left")
-        dot = tk.Canvas(db_head, width=19, height=19, bg=Theme.CARD,
-                        highlightthickness=0, bd=0, cursor="hand2")
-        dot.pack(side="left", padx=(7, 0))
-        _draw_icon(dot, "info", 1, 1, 17, Theme.MUTED, 1.6, bg=Theme.CARD)
-        Tooltip(dot, u"索引库是本机的一个数据库文件，只记录哪些文件夹已经建过索引、"
-                     u"每篇文档的位置和正文片段。\n\n"
-                     u"它不会复制或移动你的原文件，删掉它只是让检索结果变空，"
-                     u"原文件仍在原处。")
+        db_title = tk.Label(db_head, text=u"索引库", bg=Theme.CARD, fg=Theme.TEXT,
+                            font=_font(11, "bold"), anchor="w")
+        db_title.pack(side="left")
+        # 一个裸的感叹号，跟正文同底色、比标题小一号，紧贴标题：
+        # 前面做成带圆底的图标时又大又灰，像另一个按钮，反而抢注意力
+        hint = tk.Label(db_head, text=u"!", bg=Theme.CARD, fg=Theme.FAINT,
+                        font=_font(9, "bold"), cursor="hand2")
+        hint.pack(side="left", padx=(4, 0))
+        hint.bind("<Enter>", lambda event: hint.configure(fg=Theme.MUTED))
+        hint.bind("<Leave>", lambda event: hint.configure(fg=Theme.FAINT))
+        Tooltip(hint, u"索引库是本机的一个数据库文件，只记录哪些文件夹已经建过索引、"
+                       u"每篇文档的位置和正文片段。\n\n"
+                       u"它不会复制或移动你的原文件，删掉它只是让检索结果变空，"
+                       u"原文件仍在原处。")
         self.db_label = tk.Label(db_head, text="", bg=Theme.CARD, fg=Theme.FAINT,
                                  font=_font(10), anchor="e")
         self.db_label.pack(side="right")
@@ -3253,18 +3319,47 @@ class SearchWindow:
 
         about = RoundPanel(page, border=Theme.BORDER, auto_height=True)
         about.pack(fill="x", pady=(Theme.GAP, 0))
-        tk.Label(about.inner, text=u"关于", bg=Theme.CARD, fg=Theme.TEXT,
-                 font=_font(11, "bold"), anchor="w").pack(fill="x")
-        tk.Label(about.inner,
-                 text=u"WindowsTools %s　·　Python 3.8+　·　SQLite FTS5 + 中文 bigram"
-                      % APP_VERSION,
-                 bg=Theme.CARD, fg=Theme.MUTED, font=_font(10), anchor="w",
-                 justify="left").pack(fill="x", pady=(4, 0))
-        tk.Label(about.inner,
-                 text=u"支持 txt / md / doc / docx / xls / xlsx / ppt / pptx / pdf / wps / et / dps。"
-                      u"索引只存在本机，不上传任何内容。",
-                 bg=Theme.CARD, fg=Theme.FAINT, font=_font(10), anchor="w",
-                 justify="left", wraplength=620).pack(fill="x", pady=(4, 0))
+
+        about_head = tk.Frame(about.inner, bg=Theme.CARD)
+        about_head.pack(fill="x", pady=(0, 10))
+        tk.Label(about_head, text=u"关于", bg=Theme.CARD, fg=Theme.TEXT,
+                 font=_font(11, "bold"), anchor="w").pack(side="left")
+        tk.Label(about_head, text=u"v%s" % APP_VERSION, bg=Theme.CARD,
+                 fg=Theme.FAINT, font=_font(10), anchor="e").pack(side="right")
+
+        # 两列参数表：左列是"这是什么"，右列是"它能干什么"，
+        # 一行一条、键值分开，右边就不会空着一大片
+        grid = tk.Frame(about.inner, bg=Theme.CARD)
+        grid.pack(fill="x")
+        grid.columnconfigure(0, weight=0)
+        grid.columnconfigure(1, weight=1)
+        grid.columnconfigure(2, weight=0, minsize=36)
+        grid.columnconfigure(3, weight=0)
+        grid.columnconfigure(4, weight=1)
+
+        rows = (
+            (u"运行环境", u"Python 3.8+ · tkinter",
+             u"支持格式", u"txt / md / doc / docx / xls / xlsx"),
+            (u"检索引擎", u"SQLite FTS5 + 中文 bigram",
+             u"其他格式", u"ppt / pptx / pdf / wps / et / dps"),
+            (u"数据位置", u"只在本机，不上传",
+             u"隐私", u"不联网、不收集任何内容"),
+        )
+        for index, (key1, value1, key2, value2) in enumerate(rows):
+            tk.Label(grid, text=key1, bg=Theme.CARD, fg=Theme.FAINT,
+                     font=_font(10), anchor="w").grid(
+                         row=index, column=0, sticky="w", pady=(0, 6))
+            tk.Label(grid, text=value1, bg=Theme.CARD, fg=Theme.MUTED,
+                     font=_font(10), anchor="w").grid(
+                         row=index, column=1, sticky="w", padx=(12, 0),
+                         pady=(0, 6))
+            tk.Label(grid, text=key2, bg=Theme.CARD, fg=Theme.FAINT,
+                     font=_font(10), anchor="w").grid(
+                         row=index, column=3, sticky="w", pady=(0, 6))
+            tk.Label(grid, text=value2, bg=Theme.CARD, fg=Theme.MUTED,
+                     font=_font(10), anchor="w").grid(
+                         row=index, column=4, sticky="w", padx=(12, 0),
+                         pady=(0, 6))
 
         return page
 
@@ -3355,9 +3450,14 @@ class SearchWindow:
         return text
 
     def _fade_in_title(self, frame):
-        """标题文字从背景色渐变到正文色。只改颜色，不碰布局，几乎不花钱。"""
-        label = getattr(frame, "title_label", None)
-        if label is None:
+        """切页时标题与副标题从底色淡入。
+
+        只改 fg，不动布局，所以不会抖也不会重排；8 帧约 170ms，
+        足够看出来，又不至于让人等。
+        """
+        title = getattr(frame, "title_label", None)
+        sub = getattr(frame, "subtitle_label", None)
+        if title is None:
             return
         job = getattr(frame, "fade_job", None)
         if job is not None:
@@ -3365,22 +3465,25 @@ class SearchWindow:
                 self.root.after_cancel(job)
             except Exception:
                 pass
-        steps = 4
+            frame.fade_job = None
+        steps = 8
 
         def step(index):
             frame.fade_job = None
+            weight = index / float(steps)
             try:
-                if not label.winfo_exists():
-                    return
-                weight = index / float(steps)
-                label.configure(fg=_mix(Theme.TEXT, Theme.BG, weight)
-                                if index < steps else Theme.TEXT)
+                if title.winfo_exists():
+                    title.configure(fg=Theme.TEXT if index >= steps
+                                    else _mix(Theme.TEXT, Theme.BG, weight))
+                if sub is not None and sub.winfo_exists():
+                    sub.configure(fg=Theme.MUTED if index >= steps
+                                  else _mix(Theme.MUTED, Theme.BG, weight))
             except Exception:
                 return
             if index < steps:
-                frame.fade_job = self.root.after(18, lambda: step(index + 1))
+                frame.fade_job = self.root.after(21, lambda: step(index + 1))
 
-        step(0)
+        step(1)
 
     def _build_menu(self):
         self.menu = tk.Menu(self.root, tearoff=0)
@@ -3397,13 +3500,16 @@ class SearchWindow:
     def _switch_mode(self, mode):
         if mode == Theme.MODE:
             return
-        self.root.after(10, lambda: self._apply_theme(mode=mode))
+        # 等选中块滑完再重建界面：立刻重建的话，动画还没播完控件就被销毁了，
+        # 看上去就跟没做动效一样
+        self.update_status(u"正在切换外观…")
+        self.root.after(140, lambda: self._apply_theme(mode=mode))
 
     def _switch_theme(self, mode):
         """旧名字，保留给验证脚本调用。"""
         self._apply_theme(mode=mode)
 
-    def _apply_theme(self, mode=None, style=None):
+    def _apply_theme(self, mode=None, style=None, note=None):
         """换明暗。分帧重建界面，别把事件循环堵死。
 
         整棵树重建（销毁 + 重新创建所有自绘控件）在本机要 300ms 上下，
@@ -3421,6 +3527,7 @@ class SearchWindow:
             self._queued_mode = mode or Theme.MODE
             return
         self._pending_theme = (self._query(), self.page)
+        self._pending_note = note
         Theme.apply("mac", mode or Theme.MODE)
         _save_setting("mode", Theme.MODE)
         # 旧界面先留着，新界面建在这个没 map 的容器里；两者尺寸一致，
@@ -3490,6 +3597,10 @@ class SearchWindow:
         self._swap_in_ui()
         self.show_page(page, focus=False)
         self.placeholder_active = True
+        note = getattr(self, "_pending_note", None)
+        if note:
+            self._pending_note = None
+            self.update_status(note)
         if keep_query:
             self.placeholder_active = False
             self.entry.configure(fg=Theme.TEXT, insertwidth=2,
