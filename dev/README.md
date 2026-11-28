@@ -38,6 +38,15 @@ python dev/shot_win.py _shots_test
 一次出六张（检索浅色 / 深色 / 空态、外观浅色 / 深色、设置），窗口固定 1180×760。
 脚本把 `DATA_DIR`、`SETTINGS_PATH`、`Store` 全指到临时目录，**不会碰真实索引库与设置**。
 
+## 不占桌面地跑
+
+```bash
+WT_HIDDEN=1 python dev/verify_ui.py
+```
+
+`WT_HIDDEN=1` 时窗口被设成 `-alpha 0`：几何照算、`winfo_ismapped()` 断言照过，
+但桌面上看不到东西。改界面时主人可能正在用电脑，回归就都这么跑。
+
 ## 注意
 
 - 换明暗是分帧重建（`_apply_theme` 把界面拆成六段 `after(1)`），所以回归脚本里的 `settle()`
