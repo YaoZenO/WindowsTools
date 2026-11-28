@@ -1,11 +1,11 @@
 # WindowsTools
 
-两个自用 Windows 小工具，都是纯本地运行、不联网、不需要安装：
+一个自用的 Windows 工具箱：纯本地运行、不联网、不需要安装，左侧导航在几个工具之间切换，后续新工具直接加一页。
 
 | 工具 | 干什么 | 位置 |
 | --- | --- | --- |
 | **file-search** 本地全文检索 | 检索文件名里看不出、正文里却有的内容（Word / Excel / PPT / PDF / WPS / 纯文本） | `file-search/` |
-| **theme-switcher** 深浅色切换 | 一键在 Windows 浅色 / 深色之间切换，不用翻设置面板（也内置在检索界面右上角） | `theme-switcher/` |
+| **theme-switcher** 深浅色切换 | 一键在 Windows 浅色 / 深色之间切换，不用翻设置面板（已并入工具箱的「系统外观」页，桌面快捷方式仍然可用） | `theme-switcher/` |
 
 两套工具都适配 **Windows 7 / 10 / 11**；全文检索额外支持 **Linux（银河麒麟、中标麒麟、UOS、Ubuntu）**。
 
@@ -37,7 +37,9 @@ WindowsTools/
 双击 file-search\启动检索.vbs
 ```
 
-首次使用：左下角「添加文件夹」选一个目录，程序会立刻建索引；以后再点「更新索引」只处理新增和改动过的文件。搜索框输入关键词，回车即出结果，右侧是命中片段预览，双击结果直接打开文件。
+窗口左边是导航栏：**文件检索 / 系统外观 / 设置**，点一下就换页（`Ctrl+1/2/3` 同效），导航栏底部是只影响本程序的明暗开关。
+
+首次使用：文件检索页左栏点「添加文件夹」选一个目录，程序会立刻建索引；以后再点「更新索引」只处理新增和改动过的文件。搜索框输入关键词，回车即出结果，选中结果在下方预览完整片段，双击直接打开文件。
 
 命令行同样可用：
 
@@ -55,14 +57,14 @@ python ftsearch.py stats
 
 两种用法，改的是同一个东西（Windows 全局主题）：
 
-1. **在检索界面里点**：右上角第三个控件「系统浅色 / 系统深色」，点一下系统主题翻转，这个窗口也跟着换。
-2. **不开界面**：双击 `theme-switcher\切换深浅色.vbs`。
+1. **在工具箱里点**：导航栏 →「系统外观」，页面上那个大按钮点一下，系统主题翻转，窗口也跟着换。
+2. **不开界面**：双击 `theme-switcher\切换深浅色.vbs`（桌面快捷方式绑了 `Ctrl+Alt+T`）。
 
 想要热键就右键 `theme-switcher\创建桌面快捷方式.ps1` → 使用 PowerShell 运行，生成桌面快捷方式并绑定 `Ctrl+Alt+T`。
 
 原理是改写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize` 下的
 `AppsUseLightTheme` / `SystemUsesLightTheme`，再广播 `WM_SETTINGCHANGE("ImmersiveColorSet")`，
-所以任务栏、开始菜单和已适配的应用会立刻跟着变，不重启资源管理器。Win7 没有深色模式，该功能在 Win7 上自动隐藏。
+所以任务栏、开始菜单和已适配的应用会立刻跟着变，不重启资源管理器。标题栏也会用 DWM 的深色模式接口跟着变（Win10 20H1 起支持，Win7 静默跳过）。Win7 没有深色模式，「系统外观」页在该平台显示说明而不显示按钮。
 
 ## 开发说明
 
@@ -72,12 +74,15 @@ python ftsearch.py stats
   - pypdf 3.17.4（3.17 是最后支持 Python 3.8 的版本线）
   - xlrd 2.0.1、olefile 0.47、typing_extensions 4.12.2
 - 老格式解析：`.doc` 走 OLE2 piece table，`.ppt` 读 TextCharsAtom / TextBytesAtom，`.xls` 交给 xlrd，`.wps/.et/.dps` 按 OLE2 内部流名路由。
-- 界面是 tkinter + ttk（固定 `clam` 主题保证 Windows 与 Linux 观感一致），圆角卡片用逐像素抗锯齿的 Canvas 贴图实现。
+- 界面是 tkinter + ttk（固定 `clam` 主题保证 Windows 与 Linux 观感一致）。外壳是「侧边栏导航 + 内容区」，一个工具一页，加工具只需在 `SearchWindow.PAGES` 登记一项并写一个 `_build_xxx_page`。
+- 圆角全部自绘：逐像素抗锯齿的 Canvas 贴图，卡片 10px、控件 6px、输入框 7px，两种风格共用同一套组件，不会出现「胶囊套方框」。
+- 卡片高度用 `auto_height` 按内容自适应（Canvas 默认请求尺寸是 378×265，不收敛就会撑出一大块空白）。
+- 图标不用 Unicode 符号（Tk 缺字会变豆腐块），一律 Canvas 画线；窗口图标用 `PhotoImage` 现画，不依赖 `.ico` 文件。
 - 改完界面先跑 `dev/` 下的两个回归脚本（`verify_ui.py`、`verify_system_theme.py`），再截图肉眼确认；容器与截图的做法写在 `dev/README.md`。
 
 ## 状态
 
-已实现：双平台索引与检索、六种老 Office 格式、图形界面（经典 / 新式两套风格 × 浅色 / 深色两套配色）、
-结果预览与快捷键、环境自检脚本。
+已实现：双平台索引与检索、六种老 Office 格式、三页导航外壳、结果预览与快捷键、
+环境自检脚本；界面支持标准（macOS 观感）/ 紧凑两套风格 × 浅色 / 深色两套配色，共四种组合。
 
 未验证：麒麟实机（UKUI 下双击 `.sh` 的行为、系统中文字体名）、扫描件 PDF 的 OCR（当前只取文字层）。
