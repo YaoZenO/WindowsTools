@@ -7,7 +7,9 @@
 | `Dockerfile` | 造一个带 tkinter、Xvfb、中文字体的 Debian 镜像，用来在没有桌面的 Linux 上跑界面 |
 | `verify_ui.py` | 界面回归：两套风格 × 明暗、切换持久化、检索、预览、忙碌态、最小尺寸 |
 | `verify_system_theme.py` | 系统深浅色按钮的回归（容器里没有注册表，用桩代替） |
-| `gui_shot.py` + `shot.sh` | 真实渲染并截图，肉眼检查排版 |
+| `gui_shot.py` + `shot.sh` | 在容器里渲染并截图（Xvfb + xwd） |
+| `shot_win.py` | 在 Windows 真机上渲染并截图，连标题栏一起抓（BitBlt，DPI 感知） |
+| `test_corners.py` | 把 `_corner_offsets` 画成放大对比图，专治圆角形状调不对 |
 
 ## 跑法
 
@@ -27,10 +29,21 @@ docker exec wt bash /repo/dev/shot.sh
 两个验证脚本都靠 `Path(__file__)` 定位仓库，不写死路径；跑之前要先有索引，
 `verify_ui.py` 里的检索词是「文档」，要保证 `file-search/samples` 已建过索引。
 
+## Windows 真机截图
+
+```bash
+python dev/shot_win.py _shots_test
+```
+
+一次出六张（检索浅色 / 深色 / 空态、外观浅色 / 深色、设置），窗口固定 1180×760。
+脚本把 `DATA_DIR`、`SETTINGS_PATH`、`Store` 全指到临时目录，**不会碰真实索引库与设置**。
+
 ## 注意
 
-- 容器不是 Windows，`system_theme_available()` 会返回 False，系统深浅色按钮不会出现；
+- 容器不是 Windows，`system_theme_available()` 会返回 False，两张外观缩略图不会出现；
   `verify_system_theme.py` 打桩成 True 才能测到它。
+- 两个回归脚本都自带临时索引库（`tempfile` + 替换 `Store`），跑之前不用先建索引，
+  也不会把样本目录写进用户自己的索引。
 - 容器里 import 会在 `lib/` 下生成 `__pycache__`，这些已被 `.gitignore` 挡住，
   但截图前最好还是加 `PYTHONDONTWRITEBYTECODE=1`。
 - 截图脚本里的窗口尺寸是 1120×700 与 900×560；Xvfb 屏要更大（1200×800）才不会截到一半。
