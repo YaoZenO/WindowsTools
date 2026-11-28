@@ -5,11 +5,11 @@
 | 文件 | 用途 |
 | --- | --- |
 | `Dockerfile` | 造一个带 tkinter、Xvfb、中文字体的 Debian 镜像，用来在没有桌面的 Linux 上跑界面 |
-| `verify_ui.py` | 界面回归：两套风格 × 明暗、切换持久化、检索、预览、忙碌态、最小尺寸 |
+| `verify_ui.py` | 界面回归：明暗切换（含分帧重建）、切换持久化、检索、预览、忙碌态、最小尺寸 |
 | `verify_system_theme.py` | 系统深浅色按钮的回归（容器里没有注册表，用桩代替） |
 | `gui_shot.py` + `shot.sh` | 在容器里渲染并截图（Xvfb + xwd） |
 | `shot_win.py` | 在 Windows 真机上渲染并截图，连标题栏一起抓（BitBlt，DPI 感知） |
-| `test_corners.py` | 直接调 `_rounded_photo` 出放大图，专门看圆角与直线的衔接有没有断口 |
+| `test_corners.py` | 直接调 `_rounded_photo` 出放大图，专门看圆角与直线的衔接、和描边是不是匀 |
 
 ## 跑法
 
@@ -39,6 +39,11 @@ python dev/shot_win.py _shots_test
 脚本把 `DATA_DIR`、`SETTINGS_PATH`、`Store` 全指到临时目录，**不会碰真实索引库与设置**。
 
 ## 注意
+
+- 换明暗是分帧重建（`_apply_theme` 把界面拆成六段 `after(1)`），所以回归脚本里的 `settle()`
+  不能只 `update()` 几次，要循环等到 `win._ready`；断言「切换瞬间」时反过来用它——`_ready` 为 False。
+- 图标是自栅格化的贴图（`_icon_photo`），看起来"没画上去"先查它的底色参数：合成用的底色
+  必须和图标下方那块实际颜色一致，否则会留下一个方形色块。
 
 - 容器不是 Windows，`system_theme_available()` 会返回 False，两张外观缩略图不会出现；
   `verify_system_theme.py` 打桩成 True 才能测到它。
