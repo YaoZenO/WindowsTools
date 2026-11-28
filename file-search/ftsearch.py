@@ -1643,20 +1643,25 @@ class RoundButton(_BASE_CANVAS):
             self.create_image(0, 0, image=image, anchor="nw")
             self._keep.append(image)
 
+        # 按下时内容整体下沉 1px：手指按下去的那种反馈，比只换底色更有实感
+        sink = 1 if self._state == "press" else 0
+
         if self.icon and self.text:
             icon_size = max(15, min(17, self._height - 16))
             gap = 8
             text_width = self._font.measure(self.text)
             start = (self._width - (icon_size + gap + text_width)) / 2.0
-            _draw_icon(self, self.icon, start, (self._height - icon_size) / 2.0,
+            _draw_icon(self, self.icon, start,
+                       (self._height - icon_size) / 2.0 + sink,
                        icon_size, fg, 1.4, bg=fill)
-            self.create_text(start + icon_size + gap, self._height / 2.0,
+            self.create_text(start + icon_size + gap,
+                             self._height / 2.0 + sink,
                              text=self.text, fill=fg, font=self._font, anchor="w")
         elif self.icon:
             _draw_icon(self, self.icon, (self._width - 16) / 2.0,
-                       (self._height - 16) / 2.0, 16, fg, 1.5, bg=fill)
+                       (self._height - 16) / 2.0 + sink, 16, fg, 1.5, bg=fill)
         else:
-            self.create_text(self._width / 2.0, self._height / 2.0,
+            self.create_text(self._width / 2.0, self._height / 2.0 + sink,
                              text=self.text, fill=fg, font=self._font)
 
 
@@ -2302,7 +2307,7 @@ def set_titlebar_dark(root, dark):
         pass
 
 
-ICON_TAG = "v24"
+ICON_TAG = "v25"
 
 
 def _icon_gradient(tx, ty):
@@ -2495,11 +2500,10 @@ def _png_bytes(size, rgba):
 
 
 def _dib_bytes(size, rgba):
-    """ICO 里的位图帧：BITMAPINFOHEADER + 自下而上的像素 + 全零 AND 掩码。
+    """ICO 里的位图帧：BITMAPINFOHEADER + 自下而上的 BGRA + 全零 AND 掩码。
 
-    通道顺序按 RGBA 写，这是在本机（Tk 8.6 + Win11）实测出来的：
-    按传统文档写成 BGRA 时，窗口图标会显示成橙色（红蓝对调）。
-    Tk 的 iconphoto 在 Windows 上也有同样的问题，所以那边干脆不用它。
+    通道顺序必须是 BGRA。用 LoadImage + DrawIconEx 把两种写法各画一遍采样确认：
+    按 RGBA 写，Windows 读出来是橙底（红蓝对调）；按 BGRA 写才是蓝底。
     """
     header = struct.pack("<IiiHHIIiiII", 40, size, size * 2, 1, 32, 0,
                          size * size * 4, 0, 0, 0, 0)
@@ -2510,9 +2514,9 @@ def _dib_bytes(size, rgba):
         for x in range(size):
             s = src + x * 4
             d = dst + x * 4
-            body[d] = rgba[s]
+            body[d] = rgba[s + 2]
             body[d + 1] = rgba[s + 1]
-            body[d + 2] = rgba[s + 2]
+            body[d + 2] = rgba[s]
             body[d + 3] = rgba[s + 3]
     mask_row = ((size + 31) // 32) * 4
     return header + bytes(body) + b"\x00" * (mask_row * size)
@@ -2808,6 +2812,11 @@ class SearchWindow:
         self._ready = False
         self._rebuild_queue = []
         self._pending_theme = ("", "search")
+        # 换主题时先建在一个没挂上去的容器里，建完再一次性换掉，
+        # 否则中途每一帧都会露出去一截空界面（看着就是灰影闪几下）
+        self._host = root
+        self._stage = None
+        self._queued_mode = None
 
         self.nav_items = {}
         self.pages = {}
@@ -2820,15 +2829,15 @@ class SearchWindow:
         saved = _load_settings()
         mode = saved.get("mode") or saved.get("theme") or "light"
 
-        root.title(u"WindowsTools 工具箱")
+        root.title(u"WindowsTools")
         root.geometry("1180x760")
         root.minsize(1020, 660)
         resolve_ui_font(root)
         Theme.apply("mac", mode)
         _setup_style()
         root.configure(bg=Theme.BG)
-        # Windows 上只走 ICO：Tk 的 iconphoto 会把红蓝调换（蓝底变橙底），
-        # 而 ICO 是直接交给系统的 WM_SETICON，颜色正常
+        # Windows 上只走 ICO：任务栏和 Alt+Tab 只认 WM_SETICON 这个口，
+        # iconphoto 塞过去也还是会被系统换成 exe 的默认图标，两条路反而容易不一致
         if IS_WINDOWS:
             try:
                 _, ico_path = _ensure_icon_files()
@@ -2877,10 +2886,10 @@ class SearchWindow:
 
         # 侧栏与内容之间一条 1px 细线：同色背景上不画线会分不清边界，
         # 画粗了又像两个程序拼在一起，1px 刚好
-        divider = tk.Frame(self.root, bg=Theme.HAIRLINE, width=1)
+        divider = tk.Frame(self._host, bg=Theme.HAIRLINE, width=1)
         divider.pack(side="left", fill="y")
 
-        self.content = tk.Frame(self.root, bg=Theme.BG)
+        self.content = tk.Frame(self._host, bg=Theme.BG)
         self.content.pack(side="left", fill="both", expand=True,
                           padx=(34, 26), pady=(18, 18))
 
@@ -2907,17 +2916,16 @@ class SearchWindow:
         self._finish_build()
 
     def _build_sidebar(self):
-        bar = tk.Frame(self.root, bg=Theme.SIDEBAR, width=Theme.NAV_W)
+        bar = tk.Frame(self._host, bg=Theme.SIDEBAR, width=Theme.NAV_W)
         bar.pack(side="left", fill="y")
         bar.pack_propagate(False)
         self.sidebar = bar
 
         head = tk.Frame(bar, bg=Theme.SIDEBAR, padx=22, pady=0)
         head.pack(side="top", fill="x", pady=(24, 20))
+        # 名字只用英文：跨平台、跨编码、任务栏/进程名都对得上，少一层麻烦
         tk.Label(head, text=u"WindowsTools", bg=Theme.SIDEBAR, fg=Theme.TEXT,
                  font=_font(13, "bold"), anchor="w").pack(fill="x")
-        tk.Label(head, text=u"本地工具集", bg=Theme.SIDEBAR, fg=Theme.FAINT,
-                 font=_font(10), anchor="w").pack(fill="x", pady=(3, 0))
 
         nav = tk.Frame(bar, bg=Theme.SIDEBAR, padx=12)
         nav.pack(side="top", fill="x")
@@ -2942,8 +2950,11 @@ class SearchWindow:
         head.pack(fill="x", pady=(0, 16))
         text = tk.Frame(head, bg=Theme.BG)
         text.pack(side="left", fill="x", expand=True)
-        tk.Label(text, text=title, bg=Theme.BG, fg=Theme.TEXT,
-                 font=_font(19, "bold"), anchor="w").pack(fill="x")
+        title_label = tk.Label(text, text=title, bg=Theme.BG, fg=Theme.TEXT,
+                               font=_font(19, "bold"), anchor="w")
+        title_label.pack(fill="x")
+        # 切页时标题从底色淡入，给换页一个"落下来"的落点，不至于硬切
+        parent.title_label = title_label
         sub = tk.Label(text, text=subtitle, bg=Theme.BG, fg=Theme.MUTED,
                        font=_font(10), anchor="w", justify="left")
         sub.pack(fill="x", pady=(4, 0))
@@ -2956,6 +2967,8 @@ class SearchWindow:
     def show_page(self, key, focus=True):
         if key not in self.pages:
             return
+        if key != self.page:
+            self._fade_in_title(self.pages[key])
         self.page = key
         for name, frame in self.pages.items():
             if name == key:
@@ -3305,9 +3318,31 @@ class SearchWindow:
         self.tree.bind("<Button-1>", lambda event: self.tree.focus_set())
         self.tree.bind("<<TreeviewSelect>>", self._on_result_select)
         self.tree.bind("<Button-3>", lambda event: self.show_context_menu(event))
+        # 悬停高亮：表格行跟着鼠标走，读长列表时不容易串行
+        self.tree.tag_configure("hover", background=Theme.NAV_HOVER)
+        self.tree.bind("<Motion>", self._on_tree_motion)
+        self.tree.bind("<Leave>", self._on_tree_leave)
 
         self.empty = tk.Label(table, text="", bg=Theme.CARD, fg=Theme.FAINT,
                               font=_font(10), justify="center")
+
+    def _on_tree_motion(self, event):
+        row = self.tree.identify_row(event.y)
+        current = self.tree.tag_has("hover")
+        current = current[0] if current else None
+        if row == current:
+            return
+        for item in self.tree.tag_has("hover"):
+            self.tree.item(item, tags=[t for t in self.tree.item(item, "tags")
+                                       if t != "hover"])
+        if row:
+            tags = [t for t in self.tree.item(row, "tags") if t != "hover"]
+            self.tree.item(row, tags=tags + ["hover"])
+
+    def _on_tree_leave(self, event=None):
+        for item in self.tree.tag_has("hover"):
+            self.tree.item(item, tags=[t for t in self.tree.item(item, "tags")
+                                       if t != "hover"])
 
     def _make_preview_text(self, parent, bg, height=3):
         text = tk.Text(parent, height=height, wrap="word", bd=0, relief="flat",
@@ -3318,6 +3353,34 @@ class SearchWindow:
         text.tag_configure("tip", foreground=Theme.MUTED)
         text.configure(state="disabled")
         return text
+
+    def _fade_in_title(self, frame):
+        """标题文字从背景色渐变到正文色。只改颜色，不碰布局，几乎不花钱。"""
+        label = getattr(frame, "title_label", None)
+        if label is None:
+            return
+        job = getattr(frame, "fade_job", None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+        steps = 4
+
+        def step(index):
+            frame.fade_job = None
+            try:
+                if not label.winfo_exists():
+                    return
+                weight = index / float(steps)
+                label.configure(fg=_mix(Theme.TEXT, Theme.BG, weight)
+                                if index < steps else Theme.TEXT)
+            except Exception:
+                return
+            if index < steps:
+                frame.fade_job = self.root.after(18, lambda: step(index + 1))
+
+        step(0)
 
     def _build_menu(self):
         self.menu = tk.Menu(self.root, tearoff=0)
@@ -3352,11 +3415,18 @@ class SearchWindow:
             self._sync_theme_switches()
             self.update_status(u"正在索引中，完成后再切换外观")
             return
+        if not self._ready:
+            # 上一轮还没换完：不另起一套，但把这次请求记下来，
+            # 换完再补一刀，免得"点了深色又点浅色"最后停在深色、开关却显示浅色
+            self._queued_mode = mode or Theme.MODE
+            return
         self._pending_theme = (self._query(), self.page)
         Theme.apply("mac", mode or Theme.MODE)
         _save_setting("mode", Theme.MODE)
-        for child in self.root.winfo_children():
-            child.destroy()
+        # 旧界面先留着，新界面建在这个没 map 的容器里；两者尺寸一致，
+        # 交换时不会跳动，也不会看到中间态
+        self._stage = tk.Frame(self.root, bg=Theme.BG)
+        self._host = self._stage
         self.root.configure(bg=Theme.BG)
         set_titlebar_dark(self.root, Theme.MODE == "dark")
         self._ready = False
@@ -3365,6 +3435,22 @@ class SearchWindow:
                                self._step_page_settings, self._step_finish]
         self.root.after(1, self._rebuild_next)
 
+    def _swap_in_ui(self):
+        """把新界面换上去：旧的连同 stage 一起收掉，只留新的那一套。"""
+        stage = getattr(self, "_stage", None)
+        if stage is None:
+            return
+        for child in self.root.winfo_children():
+            if child is not stage:
+                child.destroy()
+        stage.pack(fill="both", expand=True)
+        self._stage = None
+        self._host = self.root
+        queued = getattr(self, "_queued_mode", None)
+        if queued and queued != Theme.MODE:
+            self._queued_mode = None
+            self.root.after(1, lambda: self._apply_theme(mode=queued))
+
     def _rebuild_next(self):
         queue = getattr(self, "_rebuild_queue", None)
         if not queue:
@@ -3372,6 +3458,8 @@ class SearchWindow:
         step = queue.pop(0)
         try:
             step()
+            # 每步结束把布局算完，免得全部堆到换上去的那一瞬间
+            self.root.update_idletasks()
         except tk.TclError:
             return
         if queue:
@@ -3399,6 +3487,7 @@ class SearchWindow:
     def _step_finish(self):
         keep_query, page = getattr(self, "_pending_theme", ("", "search"))
         self._finish_build()
+        self._swap_in_ui()
         self.show_page(page, focus=False)
         self.placeholder_active = True
         if keep_query:

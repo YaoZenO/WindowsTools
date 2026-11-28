@@ -5,6 +5,7 @@
 选中态跟系统一致、点哪张就切到哪张、窗口明暗跟随、设置持久化、索引中拒绝
 切换、平台不支持时不出预览片。真正的系统调用要在目标机上单独验。
 """
+import os
 import sys
 import tempfile
 import time
@@ -57,7 +58,17 @@ def pump(predicate, rounds=60):
     return predicate()
 
 
-root = tk.Tk()
+def _quiet(window):
+    """WT_HIDDEN=1 时把窗口设成全透明（几何照算，只是看不见）。"""
+    if os.environ.get("WT_HIDDEN"):
+        try:
+            window.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+    return window
+
+
+root = _quiet(tk.Tk())
 # 关窗时还挂着 poll_queue 之类的 after，Tcl 会喊 invalid command name，属噪声
 root.report_callback_exception = lambda *exc: None
 win = ftsearch.SearchWindow(root)
@@ -99,7 +110,7 @@ win.on_close()   # 走应用自己的关窗路径，先撤 after 轮询再销毁
 
 # 不可用的平台：不出预览片
 ftsearch.system_theme_available = lambda: False
-root = tk.Tk()
+root = _quiet(tk.Tk())
 root.report_callback_exception = lambda *exc: None
 win = ftsearch.SearchWindow(root)
 root.update()

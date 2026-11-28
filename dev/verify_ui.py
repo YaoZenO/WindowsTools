@@ -4,6 +4,7 @@
 不需要预先建索引：脚本自己在临时目录里建一份，不碰真实索引库。
 用法：python3 dev/verify_ui.py
 """
+import os
 import sys
 import time
 from pathlib import Path
@@ -13,6 +14,19 @@ sys.path.insert(0, str(REPO / "file-search"))
 
 import tkinter as tk
 import ftsearch
+
+def _quiet(window):
+    """WT_HIDDEN=1 时把窗口设成全透明。
+
+    回归要断言 winfo_ismapped / 尺寸，不能 withdraw（那样一切都没了），
+    但也不能次次在主人桌面上弹窗，所以留个开关：几何照算，只是看不见。
+    """
+    if os.environ.get("WT_HIDDEN"):
+        try:
+            window.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+    return window
 
 # 回归必须用临时索引库：以前直接用真实库，测试会把样本目录写进用户自己的
 # 索引里，还得事后手工清理。
@@ -36,7 +50,7 @@ def check(name, ok, detail=""):
           + ("" if not detail else "  -> " + str(detail)))
 
 
-root = tk.Tk()
+root = _quiet(tk.Tk())
 root.geometry("1180x760")
 win = ftsearch.SearchWindow(root)
 root.update()
