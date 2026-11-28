@@ -8,6 +8,10 @@ venv/
 # 构建虚拟环境
 .buildenv/
 
+# 本地构建工具（Inno Setup 等，不入库）
+tools/
+tools/install.log
+
 # 构建、截图等中间产物
 _build/
 _dist/
