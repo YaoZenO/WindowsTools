@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """界面回归：导航切换、页面状态、检索、主题、忙碌态、最小尺寸。
 
-前提：已对 file-search/samples 建过索引（检索词是「文档」）。
+不需要预先建索引：脚本自己在临时目录里建一份，不碰真实索引库。
 用法：python3 dev/verify_ui.py
 """
 import sys
@@ -12,6 +12,18 @@ sys.path.insert(0, str(REPO / "file-search"))
 
 import tkinter as tk
 import ftsearch
+
+# 回归必须用临时索引库：以前直接用真实库，测试会把样本目录写进用户自己的
+# 索引里，还得事后手工清理。
+import tempfile
+_TMP = Path(tempfile.mkdtemp(prefix="wt-verify-"))
+ftsearch.DATA_DIR = _TMP
+ftsearch.SETTINGS_PATH = _TMP / "settings.json"
+_RealStore = ftsearch.Store
+ftsearch.Store = lambda *args, **kwargs: _RealStore(_TMP / "index.db")
+_prepare = _RealStore(_TMP / "index.db")
+_prepare.index_folder(REPO / "file-search" / "samples")
+_prepare.close()
 
 passed = []
 failed = []
@@ -24,7 +36,7 @@ def check(name, ok, detail=""):
 
 
 root = tk.Tk()
-root.geometry("1200x760")
+root.geometry("1180x760")
 win = ftsearch.SearchWindow(root)
 root.update()
 
@@ -43,6 +55,9 @@ win.show_page("theme")
 settle()
 check("点导航能切到外观页",
       win.page == "theme" and win.pages["theme"].winfo_ismapped())
+check("外观页有两张预览片", len(win.tiles) == 2, sorted(win.tiles))
+check("外观页不再重复放窗口明暗开关",
+      not hasattr(win, "seg_page_mode"))
 check("切页后检索页隐藏", not win.pages["search"].winfo_ismapped())
 check("导航高亮跟随",
       win.nav_items["theme"].active and not win.nav_items["search"].active)
@@ -89,13 +104,14 @@ settle()
 win._apply_theme(style="compact")
 settle()
 check("紧凑风格生效", ftsearch.Theme.STYLE == "compact")
-check("紧凑风格圆角为 0", ftsearch.Theme.RADIUS_CARD == 0)
+check("紧凑风格圆角变小", ftsearch.Theme.RADIUS_CARD == 4,
+      ftsearch.Theme.RADIUS_CARD)
 check("紧凑风格有斑马纹", ftsearch.Theme.USE_ZEBRA)
 check("紧凑风格下结果仍在", len(win.results) > 0)
 win._apply_theme(style="mac", mode="light")
 settle()
 check("回到标准风格",
-      ftsearch.Theme.STYLE == "mac" and ftsearch.Theme.RADIUS_CARD == 10)
+      ftsearch.Theme.STYLE == "mac" and ftsearch.Theme.RADIUS_CARD == 18)
 
 # ---- 忙碌态 ----
 win._set_busy(True)
@@ -112,7 +128,7 @@ check("清空后状态=就绪", win.status.cget("text") == u"就绪",
       win.status.cget("text"))
 
 # ---- 最小窗口 ----
-root.geometry("980x620")
+root.geometry("1020x660")
 settle()
 check("最小尺寸下侧边栏完整", win.sidebar.winfo_height() > 500,
       win.sidebar.winfo_height())

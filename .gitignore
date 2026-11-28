@@ -9,6 +9,7 @@ venv/
 _build/
 _dist/
 _shots/
+_shots_test/
 dist/
 build/
 *.xwd

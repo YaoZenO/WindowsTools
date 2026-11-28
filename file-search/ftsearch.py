@@ -20,34 +20,41 @@ SQLite 3.34 才有的 trigram 分词器，因此 Python 3.8 自带的 SQLite 3.3
 """
 
 import json
+import math
 import os
 import queue
 import re
 import sqlite3
+import struct
 import subprocess
 import sys
 import threading
 import time
 import zipfile
+import zlib
 from pathlib import Path
 
 APP_TITLE = "本地全文检索"
-APP_VERSION = "2.0"
+APP_VERSION = "2.1"
 SCHEMA_VERSION = "2"
 
 IS_WINDOWS = sys.platform.startswith("win")
+IS_MACOS = sys.platform == "darwin"
 
 BASE_DIR = Path(__file__).resolve().parent
 
 
 def _default_data_dir():
-    """索引库位置：Windows 放 %LOCALAPPDATA%，Linux 放 XDG 数据目录。
+    """索引库位置：Windows 放 %LOCALAPPDATA%，macOS 放 Application Support，
+    Linux 放 XDG 数据目录。
 
     Linux 上（含银河麒麟、中标麒麟、Ubuntu）若把库写在程序目录里，
     程序放在只读位置或多人共用目录时会失败，所以按 XDG 规范放到用户主目录下。
     """
     if IS_WINDOWS:
         base = os.environ.get("LOCALAPPDATA") or str(BASE_DIR)
+    elif IS_MACOS:
+        base = str(Path.home() / "Library" / "Application Support")
     else:
         base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
     return Path(base) / "FileSearch"
@@ -918,19 +925,29 @@ def selftest():
         return 1
 
 
-# 字体：Windows 有微软雅黑，Linux（麒麟、UOS、Ubuntu）上没有，
-# 必须按系统里真实存在的字体依次回退，否则中文会显示成方块。
+# 字体：界面里所有字都走这里的候选链。
+#
+# 首选 MiSans / 鸿蒙黑体：几何骨架、笔画收尾平切、小字号边缘干净，是现在中文
+# 界面里最接近苹方那种「安静但有当代感」气质的两款，且都免费可商用。
+# macOS 上直接落到苹方；都没有时退回微软雅黑（Win7 只有这个），Linux 退回
+# 思源黑体 / 文泉驿。任何一个都不存在时用 Tk 默认字体，至少不会变豆腐块。
 FONT_CANDIDATES = (
+    "MiSans", "HarmonyOS Sans SC", "OPPOSans", "Alibaba PuHuiTi 3.0",
+    "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC",
+    "Source Han Sans SC", "Source Han Sans CN",
     "Microsoft YaHei UI", "Microsoft YaHei",
-    "Noto Sans CJK SC", "Source Han Sans SC", "Source Han Sans CN",
-    "WenQuanYi Micro Hei", "WenQuanYi Zen Hei",
-    "Sarasa Gothic SC", "PingFang SC", "DejaVu Sans",
+    "Sarasa Gothic SC", "WenQuanYi Micro Hei", "WenQuanYi Zen Hei",
+    "DejaVu Sans",
 )
 _ui_font_family = None
 
 
 def resolve_ui_font(root):
-    """挑一个系统里真实存在的中文字体。"""
+    """挑一个系统里真实存在的中文字体，并把它设成 Tk 的默认字体。
+
+    Entry / Treeview 这些原生控件用的是 TkDefaultFont 之类的命名字体，
+    只改自己画的控件不改它们，同一个窗口里就会出现两种字体。
+    """
     global _ui_font_family
     try:
         import tkinter.font as tkfont
@@ -940,8 +957,22 @@ def resolve_ui_font(root):
     for name in FONT_CANDIDATES:
         if name in available:
             _ui_font_family = name
-            return _ui_font_family
-    _ui_font_family = "TkDefaultFont"
+            break
+    else:
+        _ui_font_family = "TkDefaultFont"
+    if _ui_font_family != "TkDefaultFont":
+        try:
+            import tkinter.font as tkfont
+            for alias in ("TkDefaultFont", "TkTextFont", "TkMenuFont",
+                          "TkHeadingFont", "TkCaptionFont", "TkSmallCaptionFont",
+                          "TkTooltipFont", "TkIconFont"):
+                try:
+                    tkfont.nametofont(alias).configure(family=_ui_font_family,
+                                                       size=10)
+                except Exception:
+                    pass
+        except Exception:
+            pass
     return _ui_font_family
 
 
@@ -1017,53 +1048,59 @@ def _human_size(size):
 
 
 class Theme:
-    """配色与圆角。
+    """配色、圆角与阴影。
 
     STYLE 两档：
-      mac       macOS 观感（默认）—— 圆角卡片、灰底白卡、系统蓝
-      compact   紧凑旧款 —— 直角、细描边、斑马纹
+      mac       macOS 观感（默认）—— 大圆角卡片、灰底白卡、系统蓝
+      compact   紧凑旧款 —— 小圆角、细描边、斑马纹
     MODE 两档：light / dark。两档可以任意组合。
 
-    圆角只有一套尺度：卡片 10、控件 6、输入框 7。所有控件都从这三个值
-    取半径，不会出现「一个是胶囊、一个是方框」的拼接感。
+    圆角统一从 METRICS 取，而且是「连续曲率」圆角（见 _corner_offsets），
+    不是圆弧接直线：曲率从角上渐变到 0，所以再大的半径也不会出现拼接的折点。
+    嵌套的时候内层 = 外层 - 间隙，两个角才是同心的。
     """
+
+    # 深色遮罩层数：卡片下沿露出的软投影高度
+    SHADOW_DROP = 3
 
     PALETTES = {
         ("mac", "light"): {
-            "BG": "#F0F0F2", "SIDEBAR": "#E5E5EA", "CARD": "#FFFFFF",
-            "BORDER": "#DDDDE4", "HAIRLINE": "#D0D0D8",
-            "TEXT": "#1D1D1F", "MUTED": "#6E6E73", "FAINT": "#A1A1A7",
+            "BG": "#F5F5F7", "SIDEBAR": "#EBEBEF", "CARD": "#FFFFFF",
+            "BORDER": "#E4E4E9", "HAIRLINE": "#DCDCE2",
+            "TEXT": "#1D1D1F", "MUTED": "#6E6E73", "FAINT": "#9A9AA1",
             "ACCENT": "#007AFF", "ACCENT_HOVER": "#2B8DFF",
             "ACCENT_PRESS": "#0063CC", "ACCENT_OFF": "#B7D5F8",
-            "ACCENT_SOFT": "#DCE9FC", "ON_ACCENT": "#FFFFFF",
-            "NAV_ON": "#CFCFD7", "NAV_HOVER": "#DADAE0",
-            "BTN": "#FFFFFF", "BTN_HOVER": "#F4F4F7", "BTN_PRESS": "#E8E8EC",
-            "FIELD": "#FFFFFF", "FIELD_BORDER": "#CDCED6",
-            "SEG_BG": "#E2E2E7", "SEG_ON": "#FFFFFF",
+            "ACCENT_SOFT": "#E3EEFD", "ON_ACCENT": "#FFFFFF",
+            "NAV_ON": "#DCDCE3", "NAV_HOVER": "#E2E2E8",
+            "BTN": "#FFFFFF", "BTN_HOVER": "#F6F6F8", "BTN_PRESS": "#EDEDF1",
+            "FIELD": "#FFFFFF", "FIELD_BORDER": "#D8D8DE",
+            "SEG_BG": "#E3E3E9", "SEG_ON": "#FFFFFF",
             "SEG_ON_FG": "#1D1D1F",
             "SELECT": "#007AFF", "SELECT_FG": "#FFFFFF",
-            "SCROLL": "#C7C7CE", "SCROLL_HOVER": "#A5A5AE",
+            "SCROLL": "#C9C9D0", "SCROLL_HOVER": "#A9A9B2",
             "HL_BG": "#FFE7A3", "HL_FG": "#5A3B00",
             "ZEBRA": "#FFFFFF", "HEADING": "#FFFFFF",
-            "DANGER": "#FF3B30", "PREVIEW": "#F1F1F5", "SHADOW": "#DEDEE6",
+            "DANGER": "#FF3B30", "PREVIEW": "#F4F4F7", "SHADOW": "#C6C6D2",
+            "TILE_BG": "#F0F0F4",
         },
         ("mac", "dark"): {
-            "BG": "#161618", "SIDEBAR": "#1E1E21", "CARD": "#2A2A2D",
-            "BORDER": "#3E3E44", "HAIRLINE": "#3A3A40",
-            "TEXT": "#F2F2F7", "MUTED": "#9C9CA2", "FAINT": "#78787F",
+            "BG": "#1B1B1D", "SIDEBAR": "#212124", "CARD": "#2B2B2E",
+            "BORDER": "#3B3B41", "HAIRLINE": "#37373D",
+            "TEXT": "#F5F5F7", "MUTED": "#A0A0A7", "FAINT": "#7A7A82",
             "ACCENT": "#0A84FF", "ACCENT_HOVER": "#3D9BFF",
             "ACCENT_PRESS": "#0068D6", "ACCENT_OFF": "#2F5B8C",
-            "ACCENT_SOFT": "#123B66", "ON_ACCENT": "#FFFFFF",
-            "NAV_ON": "#33333A", "NAV_HOVER": "#2A2A31",
-            "BTN": "#3B3B41", "BTN_HOVER": "#47474E", "BTN_PRESS": "#53535B",
-            "FIELD": "#2E2E33", "FIELD_BORDER": "#48484F",
-            "SEG_BG": "#26262A", "SEG_ON": "#56565E",
+            "ACCENT_SOFT": "#143352", "ON_ACCENT": "#FFFFFF",
+            "NAV_ON": "#37373D", "NAV_HOVER": "#2E2E34",
+            "BTN": "#3A3A40", "BTN_HOVER": "#45454C", "BTN_PRESS": "#52525A",
+            "FIELD": "#2E2E32", "FIELD_BORDER": "#4B4B52",
+            "SEG_BG": "#262629", "SEG_ON": "#5A5A63",
             "SEG_ON_FG": "#FFFFFF",
             "SELECT": "#0A84FF", "SELECT_FG": "#FFFFFF",
-            "SCROLL": "#4C4C53", "SCROLL_HOVER": "#6A6A73",
+            "SCROLL": "#4D4D55", "SCROLL_HOVER": "#6B6B75",
             "HL_BG": "#6B5200", "HL_FG": "#FFE7A3",
-            "ZEBRA": "#2A2A2D", "HEADING": "#2A2A2D",
-            "DANGER": "#FF453A", "PREVIEW": "#212124", "SHADOW": "#0D0D0F",
+            "ZEBRA": "#2B2B2E", "HEADING": "#2B2B2E",
+            "DANGER": "#FF453A", "PREVIEW": "#232326", "SHADOW": "#09090A",
+            "TILE_BG": "#232326",
         },
         ("compact", "light"): {
             "BG": "#F4F5F7", "SIDEBAR": "#FFFFFF", "CARD": "#FFFFFF",
@@ -1082,6 +1119,7 @@ class Theme:
             "HL_BG": "#FFF3C4", "HL_FG": "#7A4A00",
             "ZEBRA": "#F2F5F9", "HEADING": "#F7F8FA",
             "DANGER": "#D93025", "PREVIEW": "#FBFCFD", "SHADOW": "#DDE1E7",
+            "TILE_BG": "#F1F3F6",
         },
         ("compact", "dark"): {
             "BG": "#22252A", "SIDEBAR": "#262A30", "CARD": "#2B2F36",
@@ -1100,16 +1138,23 @@ class Theme:
             "HL_BG": "#6B5300", "HL_FG": "#FFE9A8",
             "ZEBRA": "#2F343B", "HEADING": "#2F343B",
             "DANGER": "#F0655B", "PREVIEW": "#313640", "SHADOW": "#1B1E22",
+            "TILE_BG": "#262A30",
         },
     }
 
+    # 卡片 16 / 控件 10 / 输入框 12 / 导航 10：整套是同一把尺子，
+    # 内层取外层减间隙，看起来才是同心的。
     METRICS = {
-        "mac": {"RADIUS_CARD": 10, "RADIUS_CTRL": 6, "RADIUS_FIELD": 7,
-                "RADIUS_NAV": 7, "PAD_CARD": 14, "GAP": 12, "ROW_H": 30,
-                "NAV_W": 206, "USE_ZEBRA": False},
-        "compact": {"RADIUS_CARD": 0, "RADIUS_CTRL": 2, "RADIUS_FIELD": 2,
-                    "RADIUS_NAV": 0, "PAD_CARD": 10, "GAP": 10, "ROW_H": 28,
-                    "NAV_W": 196, "USE_ZEBRA": True},
+        "mac": {"RADIUS_CARD": 18, "RADIUS_CTRL": 10, "RADIUS_FIELD": 13,
+                "RADIUS_NAV": 10, "RADIUS_INNER": 12,
+                "PAD_CARD": 16, "GAP": 14, "ROW_H": 34,
+                "NAV_W": 216, "USE_ZEBRA": False, "CORNER_N": 2.6,
+                "SHADOW_DROP": 3},
+        "compact": {"RADIUS_CARD": 4, "RADIUS_CTRL": 3, "RADIUS_FIELD": 3,
+                    "RADIUS_NAV": 3, "RADIUS_INNER": 3,
+                    "PAD_CARD": 12, "GAP": 10, "ROW_H": 28,
+                    "NAV_W": 196, "USE_ZEBRA": True, "CORNER_N": 2.6,
+                    "SHADOW_DROP": 0},
     }
 
     STYLE = "mac"
@@ -1145,17 +1190,59 @@ def _rgb(color):
     return (int(color[0:2], 16), int(color[2:4], 16), int(color[4:6], 16))
 
 
-# 生成好的圆角贴图按尺寸缓存，窗口拖动缩放时不至于每次都重算
+def _mix(color_a, color_b, weight_a):
+    """按比例混两个颜色，weight_a 是 a 占多少（0~1）。"""
+    ar, ag, ab = _rgb(color_a)
+    br, bg, bb = _rgb(color_b)
+    return "#%02x%02x%02x" % (
+        int(ar * weight_a + br * (1.0 - weight_a) + 0.5),
+        int(ag * weight_a + bg * (1.0 - weight_a) + 0.5),
+        int(ab * weight_a + bb * (1.0 - weight_a) + 0.5))
+
+
+def _corner_offsets(radius, n):
+    """连续曲率圆角的每行缩进。
+
+    角的中心在 (radius, radius)，边界满足
+        ((r-dx)/r)^n + ((r-dy)/r)^n = 1
+    n=2 就是正圆；n 略大于 2 时曲率从角上平滑衰减到 0，弧线是「渐变成」直线的
+    而不是圆弧硬接直线，这就是苹果那种圆角的形状。
+
+    注意这里算的是 dx = r - r*(1-((r-dy)/r)^n)^(1/n)，
+    不是 dx = r*(1-(dy/r)^n)^(1/n)——后者是拿角点当圆心的凹曲线，
+    画出来角是往内塌的。
+    """
+    offsets = []
+    power = float(n or 2.0)
+    span = max(1.0, float(radius - 1))
+    for index in range(radius):
+        # v：从上边往下，0 在直边上，1 在圆角底部
+        v = index / span
+        inner = 1.0 - v
+        if inner <= 0.0:
+            offsets.append(0.0)
+            continue
+        u = (1.0 - inner ** power) ** (1.0 / power)
+        offsets.append(radius * (1.0 - u))
+    return offsets
+
+
+# 生成好的贴图按尺寸缓存，窗口拖动缩放时不至于每次都重算
 _PHOTO_CACHE = {}
 _PHOTO_OWNER = [None]
 
 
-def _rounded_photo(width, height, radius, fill, under):
-    """画一张带抗锯齿圆角的纯色贴图。
+def _rounded_photo(width, height, radius, fill, under, n=None, border=None,
+                   border_w=1):
+    """画一张带抗锯齿的连续曲率圆角贴图。
 
-    Tk 没有圆角控件，只能自己生成图片：主体是几块纯色矩形（C 层批量填充，
-    很快），只有四个角逐像素做 alpha 混合，边缘才不会出现锯齿。
-    radius=0 时退化成普通矩形，紧凑风格走的就是这条分支。
+    Tk 没有圆角控件，只能自己生成图片。逐行算出该行左右两个边缘的精确位置：
+    整数部分整段填充（一次 C 调用铺一整行），边缘那个像素按覆盖率与底色混合。
+    这样得到的就是正确的面积覆盖率，边缘不会有锯齿，也不需要逐像素 Python 循环。
+
+    border 给了颜色就在同一张图里画 1px 描边：如果分两张图叠（外层描边、
+    内层缩 1px 铺底色），内层那张的四个角会带着自己的底色，把外层的角盖成
+    一块方块——所以描边必须和填充一起画。
     """
     if not _TK_OK or width < 2 or height < 2:
         return None
@@ -1167,65 +1254,98 @@ def _rounded_photo(width, height, radius, fill, under):
         _PHOTO_CACHE.clear()
         _PHOTO_OWNER[0] = owner
 
-    key = (width, height, radius, fill, under)
+    if n is None:
+        n = getattr(Theme, "CORNER_N", 2.0)
+    key = (width, height, radius, fill, under, n, border, border_w)
     cached = _PHOTO_CACHE.get(key)
     if cached is not None:
         return cached
 
     image = tk.PhotoImage(width=width, height=height)
-    image.put(under, to=(0, 0, width, height))
     r = int(min(radius or 0, width // 2, height // 2))
     if r <= 0:
         image.put(fill, to=(0, 0, width, height))
+        if border and width > 2 * border_w and height > 2 * border_w:
+            image.put(border, to=(0, 0, width, border_w))
+            image.put(border, to=(0, height - border_w, width, height))
+            image.put(border, to=(0, 0, border_w, height))
+            image.put(border, to=(width - border_w, 0, width, height))
     else:
-        image.put(fill, to=(r, 0, width - r, height))
-        image.put(fill, to=(0, r, width, height - r))
+        image.put(under, to=(0, 0, width, height))
+        offsets = _corner_offsets(r, n)
 
-        fr, fg, fb = _rgb(fill)
-        ur, ug, ub = _rgb(under)
-        matrix = []
-        for y in range(r):
-            row = []
-            for x in range(r):
-                dx = r - x - 0.5
-                dy = r - y - 0.5
-                cover = r + 0.5 - (dx * dx + dy * dy) ** 0.5
-                if cover <= 0.0:
-                    row.append(under)
-                elif cover >= 1.0:
-                    row.append(fill)
-                else:
-                    row.append("#%02x%02x%02x" % (
-                        int(ur + (fr - ur) * cover + 0.5),
-                        int(ug + (fg - ug) * cover + 0.5),
-                        int(ub + (fb - ub) * cover + 0.5)))
-            matrix.append(row)
+        def paint(y, edge):
+            left = int(edge)
+            frac = edge - left
+            if left + 1 >= width - left:
+                return
+            # 外缘那个像素按覆盖率混底色，剩下从 left+1 起是实心
+            if frac > 0.0:
+                outer = border or fill
+                partial = _mix(outer, under, 1.0 - frac)
+                image.put(partial, to=(left, y))
+                image.put(partial, to=(width - 1 - left, y))
+                start = left + 1
+            else:
+                start = left
+            end = width - start
+            if end <= start:
+                return
+            if border:
+                image.put(border, to=(start, y, min(end, start + border_w), y + 1))
+                image.put(border, to=(max(start, end - border_w), y, end, y + 1))
+                if end - border_w * 2 > start + border_w:
+                    image.put(fill, to=(start + border_w, y, end - border_w, y + 1))
+            else:
+                image.put(fill, to=(start, y, end, y + 1))
 
-        def block(rows):
-            return " ".join("{" + " ".join(item) + "}" for item in rows)
+        for index in range(r):
+            for y in (index, height - 1 - index):
+                paint(y, offsets[index])
+        if height - 2 * r > 0:
+            if border:
+                # 上下的直边是横着的一整条，不能靠逐行刷左右两个像素补出来
+                image.put(border, to=(r, 0, width - r, border_w))
+                image.put(border, to=(r, height - border_w, width - r, height))
+                image.put(border, to=(0, r, border_w, height - r))
+                image.put(border, to=(width - border_w, r, width, height - r))
+                image.put(fill, to=(border_w, r, width - border_w, height - r))
+            else:
+                image.put(fill, to=(0, r, width, height - r))
 
-        image.put(block(matrix), to=(0, 0, r, r))
-        image.put(block([list(reversed(row)) for row in matrix]),
-                  to=(width - r, 0, width, r))
-        image.put(block(list(reversed(matrix))), to=(0, height - r, r, height))
-        image.put(block([list(reversed(row)) for row in reversed(matrix)]),
-                  to=(width - r, height - r, width, height))
-
-    if len(_PHOTO_CACHE) > 240:
+    if len(_PHOTO_CACHE) > 260:
         _PHOTO_CACHE.clear()
     _PHOTO_CACHE[key] = image
     return image
+
+
+def _shadow_photos(width, height, radius, under):
+    """卡片下方的软投影：离卡片越近越深，只在下沿露出几条。
+
+    返回 [(dy, photo)]，按 dy 从大到小（从最淡到最深）画。
+    """
+    drop = getattr(Theme, "SHADOW_DROP", 0)
+    photos = []
+    if drop <= 0 or width < 2 or height < 2:
+        return photos
+    for dy in range(drop, 0, -1):
+        strength = 0.60 - 0.22 * (dy - 1)
+        color = _mix(Theme.SHADOW, under, max(0.05, strength))
+        photo = _rounded_photo(width, height, radius, color, under)
+        if photo is not None:
+            photos.append((dy, photo))
+    return photos
 
 
 class RoundPanel(_BASE_FRAME):
     """圆角卡片。内容放进 .inner。
 
     border 给了颜色就画 1px 描边：外层铺描边色，内层缩 1px 铺底色，
-    圆角半径同步减 1，两个角才咬得合。
+    圆角半径同步减 1，两个角才咬得合（同心）。
     """
 
     def __init__(self, master, radius=None, fill=None, under=None, pad=None,
-                 border=None, auto_height=False, **kwargs):
+                 border=None, auto_height=False, shadow=None, **kwargs):
         try:
             under = under if under is not None else master.cget("bg")
         except Exception:
@@ -1241,6 +1361,7 @@ class RoundPanel(_BASE_FRAME):
         self.pad = pad
         self.border = border
         self.auto_height = auto_height
+        self.shadow = getattr(Theme, "SHADOW_DROP", 0) > 0 if shadow is None else shadow
         self._job = None
         self._fit_job = None
 
@@ -1255,6 +1376,9 @@ class RoundPanel(_BASE_FRAME):
         self.canvas.bind("<Configure>", self._on_configure)
         if auto_height:
             self.inner.bind("<Configure>", self._schedule_fit)
+
+    def _drop(self):
+        return getattr(Theme, "SHADOW_DROP", 0) if self.shadow else 0
 
     def set_fill(self, color):
         if color == self.fill:
@@ -1284,7 +1408,7 @@ class RoundPanel(_BASE_FRAME):
     def _fit(self):
         """按内容把 canvas 高度收到刚好够用。"""
         self._fit_job = None
-        need = self.inner.winfo_reqheight() + self.pad * 2
+        need = self.inner.winfo_reqheight() + self.pad * 2 + self._drop()
         try:
             current = int(self.canvas.cget("height"))
         except Exception:
@@ -1301,7 +1425,7 @@ class RoundPanel(_BASE_FRAME):
         # Configure 再画。放在这里而不是只靠 inner 的 Configure，
         # 是因为 canvas 被压到 1px 时窗口项不一定再产生尺寸变化。
         if self.auto_height:
-            need = self.inner.winfo_reqheight() + self.pad * 2
+            need = self.inner.winfo_reqheight() + self.pad * 2 + self._drop()
             if abs(need - height) > 1:
                 self.canvas.configure(height=need)
                 return
@@ -1309,36 +1433,23 @@ class RoundPanel(_BASE_FRAME):
         if width < 2 or height < 2:
             return
         self.canvas.delete("panel")
-        # 卡片底下垫 1px 落影：阴影画在 +1 处，卡片画在 0 处，只有底边露出
-        shadow = _rounded_photo(width, height - 1, self.radius, Theme.SHADOW,
-                                self.under)
-        if shadow is not None:
-            self.canvas.create_image(0, 1, image=shadow, anchor="nw",
+        body = max(2, height - self._drop())
+
+        for dy, photo in _shadow_photos(width, body, self.radius, self.under):
+            self.canvas.create_image(0, dy, image=photo, anchor="nw",
                                      tags="panel")
-        if self.border:
-            outer = _rounded_photo(width, height - 1, self.radius, self.border,
-                                   self.under)
-            inner = _rounded_photo(width - 2, height - 3,
-                                   max(0, self.radius - 1), self.fill, self.border)
-            if outer is not None:
-                self.canvas.create_image(0, 0, image=outer, anchor="nw",
-                                         tags="panel")
-            if inner is not None:
-                self.canvas.create_image(1, 1, image=inner, anchor="nw",
-                                         tags="panel")
-        else:
-            image = _rounded_photo(width, height - 1, self.radius, self.fill,
-                                   self.under)
-            if image is not None:
-                self.canvas.create_image(0, 0, image=image, anchor="nw",
-                                         tags="panel")
+        image = _rounded_photo(width, body, self.radius, self.fill, self.under,
+                               border=self.border)
+        if image is not None:
+            self.canvas.create_image(0, 0, image=image, anchor="nw",
+                                     tags="panel")
         self.canvas.tag_lower("panel")
         inner_width = max(1, width - self.pad * 2)
         if self.auto_height:
             self.canvas.itemconfigure(self._window, width=inner_width)
         else:
             self.canvas.itemconfigure(self._window, width=inner_width,
-                                      height=max(1, height - self.pad * 2))
+                                      height=max(1, body - self.pad * 2))
 
 
 def _button_colors(kind, active=True):
@@ -1372,9 +1483,9 @@ def _button_colors(kind, active=True):
 class RoundButton(_BASE_CANVAS):
     """圆角按钮。Canvas 自绘，两个平台、两种风格的圆角都一致。"""
 
-    def __init__(self, master, text, command=None, kind="secondary", height=30,
-                 radius=None, font_size=9, padx=14, width=None, under=None,
-                 **kwargs):
+    def __init__(self, master, text, command=None, kind="secondary", height=32,
+                 radius=None, font_size=10, padx=16, width=None, under=None,
+                 icon=None, **kwargs):
         import tkinter.font as tkfont
 
         if under is None:
@@ -1384,7 +1495,9 @@ class RoundButton(_BASE_CANVAS):
                 under = Theme.BG
         self._font = tkfont.Font(family=_ui_font_family or "TkDefaultFont",
                                  size=font_size)
-        text_width = self._font.measure(text)
+        text_width = self._font.measure(text) if text else 0
+        if icon:
+            text_width += 20
         self._width = width or (text_width + padx * 2)
         self._height = height
         _BASE_CANVAS.__init__(self, master, width=self._width, height=height,
@@ -1393,6 +1506,7 @@ class RoundButton(_BASE_CANVAS):
         self.text = text
         self.command = command
         self.kind = kind
+        self.icon = icon
         self.radius = Theme.RADIUS_CTRL if radius is None else radius
         self.under = under
         self.enabled = True
@@ -1465,31 +1579,33 @@ class RoundButton(_BASE_CANVAS):
         self.delete("all")
         self._keep = []
 
-        if border:
-            layers = [
-                (0, 0, _rounded_photo(self._width, self._height, self.radius,
-                                      border, self.under)),
-                (1, 1, _rounded_photo(self._width - 2, self._height - 2,
-                                      max(0, self.radius - 1), fill, border)),
-            ]
+        image = _rounded_photo(self._width, self._height, self.radius, fill,
+                               self.under, border=border)
+        if image is not None:
+            self.create_image(0, 0, image=image, anchor="nw")
+            self._keep.append(image)
+
+        if self.icon and self.text:
+            icon_size = 15
+            text_width = self._font.measure(self.text)
+            start = (self._width - (icon_size + 6 + text_width)) / 2.0
+            _draw_icon(self, self.icon, start, (self._height - icon_size) / 2.0,
+                       icon_size, fg, 1.4)
+            self.create_text(start + icon_size + 6, self._height / 2.0,
+                             text=self.text, fill=fg, font=self._font, anchor="w")
+        elif self.icon:
+            _draw_icon(self, self.icon, (self._width - 16) / 2.0,
+                       (self._height - 16) / 2.0, 16, fg, 1.5)
         else:
-            layers = [(0, 0, _rounded_photo(self._width, self._height,
-                                            self.radius, fill, self.under))]
-
-        for x, y, image in layers:
-            if image is not None:
-                self.create_image(x, y, image=image, anchor="nw")
-                self._keep.append(image)
-
-        self.create_text(self._width / 2.0, self._height / 2.0, text=self.text,
-                         fill=fg, font=self._font)
+            self.create_text(self._width / 2.0, self._height / 2.0,
+                             text=self.text, fill=fg, font=self._font)
 
 
 class Segmented(_BASE_CANVAS):
-    """分段控件。容器与选中块同一套圆角，不会再出现胶囊套方框。"""
+    """分段控件。容器与选中块半径差 3，内外是同心的两圈圆角。"""
 
-    def __init__(self, master, options, value, command=None, height=26,
-                 font_size=9, padx=14, under=None, **kwargs):
+    def __init__(self, master, options, value, command=None, height=28,
+                 font_size=10, padx=14, under=None, icons=None, **kwargs):
         import tkinter.font as tkfont
 
         if under is None:
@@ -1499,7 +1615,12 @@ class Segmented(_BASE_CANVAS):
                 under = Theme.BG
         self._font = tkfont.Font(family=_ui_font_family or "TkDefaultFont",
                                  size=font_size)
-        seg_width = max(self._font.measure(label) for _, label in options) + padx * 2
+        self.icons = list(icons or [])
+        if self.icons:
+            seg_width = height + 6
+        else:
+            widest = max(self._font.measure(label) for _, label in options)
+            seg_width = widest + padx * 2
         width = seg_width * len(options) + 4
         _BASE_CANVAS.__init__(self, master, width=width, height=height, bg=under,
                               highlightthickness=0, bd=0, cursor="hand2", **kwargs)
@@ -1534,6 +1655,7 @@ class Segmented(_BASE_CANVAS):
         width = self.seg_width * len(self.options) + 4
         height = self.box_height
         radius = Theme.RADIUS_CTRL
+        inner_radius = max(0, radius - 3)
 
         base = _rounded_photo(width, height, radius, Theme.SEG_BG, self.under)
         if base is not None:
@@ -1543,21 +1665,30 @@ class Segmented(_BASE_CANVAS):
         for index, (key, label) in enumerate(self.options):
             x1 = 2 + index * self.seg_width
             center = x1 + self.seg_width / 2.0
-            if key == self.value:
-                active = _rounded_photo(self.seg_width, height - 4,
-                                        max(0, radius - 1), Theme.SEG_ON,
-                                        Theme.SEG_BG)
-                if active is not None:
-                    self.create_image(x1, 2, image=active, anchor="nw")
-                    self._keep.append(active)
-                color = Theme.SEG_ON_FG
+            active = key == self.value
+            if active:
+                block = _rounded_photo(self.seg_width - 2, height - 4,
+                                       inner_radius, Theme.SEG_ON, Theme.SEG_BG)
+                if block is not None:
+                    self.create_image(x1 + 1, 2, image=block, anchor="nw")
+                    self._keep.append(block)
+            if self.icons:
+                icon = self.icons[index]
+                if active:
+                    color = Theme.ACCENT if self.icons else Theme.SEG_ON_FG
+                else:
+                    color = Theme.MUTED
+                size = 15
+                _draw_icon(self, icon, center - size / 2.0,
+                           (height - size) / 2.0, size, color, 1.4,
+                           bg=Theme.SEG_ON if active else Theme.SEG_BG)
             else:
-                color = Theme.MUTED
-            self.create_text(center, height / 2.0, text=label, fill=color,
-                             font=self._font)
+                color = Theme.SEG_ON_FG if active else Theme.MUTED
+                self.create_text(center, height / 2.0, text=label, fill=color,
+                                 font=self._font)
 
 
-def _draw_icon(canvas, name, x, y, size, color, width=1.5):
+def _draw_icon(canvas, name, x, y, size, color, width=1.5, bg=None):
     """在 (x, y) 起的 size×size 方块里画一个线性图标。
 
     Tk 里用 Unicode 符号当图标会因字体缺字变成豆腐块，索性自己画：
@@ -1581,6 +1712,51 @@ def _draw_icon(canvas, name, x, y, size, color, width=1.5):
         canvas.create_arc(cx - r + 0.8, cy - r + 0.8, cx + r - 0.8, cy + r - 0.8,
                           start=90, extent=180, style="chord",
                           fill=color, outline=color)
+    elif name == "display":
+        left, right = x + size * 0.1, x + size * 0.9
+        top, bottom = y + size * 0.18, y + size * 0.7
+        canvas.create_rectangle(left, top, right, bottom,
+                                outline=color, width=width)
+        canvas.create_line(cx, bottom, cx, y + size * 0.86, fill=color,
+                           width=width, capstyle="round")
+        canvas.create_line(cx - size * 0.17, y + size * 0.86,
+                           cx + size * 0.17, y + size * 0.86,
+                           fill=color, width=width, capstyle="round")
+    elif name == "sun":
+        r = size * 0.2
+        canvas.create_oval(cx - r, cy - r, cx + r, cy + r,
+                           outline=color, width=width)
+        for step in range(8):
+            angle = step * math.pi / 4.0
+            canvas.create_line(cx + math.cos(angle) * size * 0.33,
+                               cy + math.sin(angle) * size * 0.33,
+                               cx + math.cos(angle) * size * 0.45,
+                               cy + math.sin(angle) * size * 0.45,
+                               fill=color, width=width, capstyle="round")
+    elif name == "moon":
+        r = size * 0.38
+        canvas.create_oval(cx - r, cy - r, cx + r, cy + r,
+                           fill=color, outline=color)
+        if bg:
+            ox, oy = cx + r * 0.52, cy - r * 0.34
+            canvas.create_oval(ox - r * 1.02, oy - r * 1.02,
+                               ox + r * 1.02, oy + r * 1.02,
+                               fill=bg, outline=bg)
+    elif name == "chevron":
+        canvas.create_line(cx - size * 0.14, cy - size * 0.22,
+                           cx + size * 0.1, cy,
+                           cx - size * 0.14, cy + size * 0.22,
+                           fill=color, width=width, capstyle="round",
+                           joinstyle="round")
+    elif name == "folder":
+        canvas.create_line(x + size * 0.12, y + size * 0.28,
+                           x + size * 0.42, y + size * 0.28,
+                           x + size * 0.52, y + size * 0.4,
+                           x + size * 0.88, y + size * 0.4,
+                           fill=color, width=width, joinstyle="round")
+        canvas.create_rectangle(x + size * 0.12, y + size * 0.4,
+                                x + size * 0.88, y + size * 0.8,
+                                outline=color, width=width)
     elif name == "sliders":
         for index, frac in enumerate((0.62, 0.34, 0.7)):
             ly = y + size * (0.26 + index * 0.24)
@@ -1594,7 +1770,7 @@ def _draw_icon(canvas, name, x, y, size, color, width=1.5):
 class NavItem(_BASE_CANVAS):
     """侧边栏导航项：图标 + 文字，整行圆角高亮。"""
 
-    def __init__(self, master, key, label, icon, command, height=34, width=180,
+    def __init__(self, master, key, label, icon, command, height=36, width=180,
                  font_size=10, radius=None, under=None, **kwargs):
         import tkinter.font as tkfont
 
@@ -1660,14 +1836,141 @@ class NavItem(_BASE_CANVAS):
             self._keep.append(image)
 
         color = Theme.TEXT if (self.active or self.hover) else Theme.MUTED
-        _draw_icon(self, self.icon, 12, (height - 16) / 2.0, 16, color, 1.5)
-        self.create_text(38, height / 2.0, text=self.label, anchor="w",
+        _draw_icon(self, self.icon, 13, (height - 17) / 2.0, 17, color, 1.5)
+        self.create_text(40, height / 2.0, text=self.label, anchor="w",
                          fill=color, font=self._font)
 
 
 def _hairline(parent, color=None):
     """1px 分隔线。0 高度 Frame 在部分 Tk 版本上会消失，所以用 height=1。"""
     return tk.Frame(parent, bg=color or Theme.HAIRLINE, height=1)
+
+
+class AppearanceTile(_BASE_CANVAS):
+    """一张「界面长这样」的预览片，点它就把系统切到这种明暗。
+
+    文字说不清「深色到底长什么样」，所以直接把一个小窗口画出来：浅色那张
+    白卡灰底，深色那张深灰卡黑底，选中时外面套一圈系统蓝。
+    """
+
+    PREVIEW = {
+        "light": {"screen": "#E9E9EE", "card": "#FFFFFF", "line": "#E6E6EC",
+                  "bar": "#D7D7DF", "text": "#1D1D1F"},
+        "dark": {"screen": "#141416", "card": "#2C2C2E", "line": "#3A3A3E",
+                 "bar": "#4A4A50", "text": "#F5F5F7"},
+    }
+    LABELS = {"light": u"浅色", "dark": u"深色"}
+
+    def __init__(self, master, mode, command, active=False, under=None,
+                 width=360, height=224, **kwargs):
+        if under is None:
+            try:
+                under = master.cget("bg")
+            except Exception:
+                under = Theme.BG
+        _BASE_CANVAS.__init__(self, master, width=width, height=height,
+                              bg=under, highlightthickness=0, bd=0,
+                              cursor="hand2", **kwargs)
+        self.mode = mode
+        self.command = command
+        self.active = bool(active)
+        self.under = under
+        self._height = height
+        self._width = width
+        self.hover = False
+        self._keep = []
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<Button-1>", lambda event: self.command(self.mode))
+        self._render()
+
+    def set_active(self, active):
+        if bool(active) == self.active:
+            return
+        self.active = bool(active)
+        self._render()
+
+    def _on_enter(self, event=None):
+        self.hover = True
+        self._render()
+
+    def _on_leave(self, event=None):
+        self.hover = False
+        self._render()
+
+    def _on_resize(self, event):
+        if event.width > 1:
+            self._width = event.width
+            self._render()
+
+    def _rect(self, x, y, width, height, radius, fill, under, border=None,
+              border_w=1):
+        """贴一张圆角矩形，可选描边。"""
+        width, height = int(width), int(height)
+        if width < 2 or height < 2:
+            return
+        photo = _rounded_photo(width, height, radius, fill, under,
+                               border=border, border_w=border_w)
+        if photo is not None:
+            self.create_image(x, y, image=photo, anchor="nw")
+            self._keep.append(photo)
+
+    def _render(self):
+        self.delete("all")
+        self._keep = []
+        colors = self.PREVIEW[self.mode]
+        width, height = self._width, self._height
+
+        # 外圈：选中时是系统蓝，鼠标悬停时是淡蓝，平时是细描边
+        if self.active:
+            ring, weight = Theme.ACCENT, 2
+        elif self.hover:
+            ring, weight = Theme.ACCENT_SOFT, 2
+        else:
+            ring, weight = Theme.BORDER, 1
+        self._rect(0, 0, width, height - 1, 18, Theme.CARD, self.under,
+                   border=ring, border_w=weight)
+
+        # 屏幕：一张缩小版的桌面，里面放一个迷你窗口
+        top, bottom = 10, height - 46
+        self._rect(10, top, width - 20, bottom - top, 12, colors["screen"],
+                   self.under)
+        wx = 40
+        wy = top + 26
+        ww = width - 80
+        wh = bottom - top - 56
+        self._rect(wx, wy, ww, wh, 10, colors["card"], colors["screen"])
+
+        dot_y = wy + 14
+        first_dot = {"light": "#FF5F57", "dark": "#5A5A60"}[self.mode]
+        for index, color in enumerate((first_dot, "#FEBC2E", "#28C840")):
+            cx = wx + 15 + index * 10
+            self.create_oval(cx - 3, dot_y - 3, cx + 3, dot_y + 3,
+                             fill=color, outline=color)
+        self.create_line(wx + 10, dot_y + 11, wx + ww - 10, dot_y + 11,
+                         fill=colors["line"])
+
+        # 两条列表项：第一条是选中态（系统蓝），第二条是普通行
+        row_top = dot_y + 20
+        row_h = max(10, (wh - (row_top - wy) - 16) // 2 - 4)
+        self._rect(wx + 10, row_top, ww - 20, row_h, 7,
+                   _mix(Theme.ACCENT, colors["card"], 0.24), colors["card"])
+        self._rect(wx + 10, row_top + row_h + 8, ww - 20, row_h, 7,
+                   colors["line"], colors["card"])
+
+        # 选中图标：右上角一个蓝色圆 + 白色对勾
+        if self.active:
+            cx, cy = width - 22, 24
+            self.create_oval(cx - 9, cy - 9, cx + 9, cy + 9,
+                             fill=Theme.ACCENT, outline=Theme.ACCENT)
+            self.create_line(cx - 4, cy + 0.2, cx - 1.2, cy + 3.2,
+                             cx + 4.4, cy - 3.2, fill="#ffffff", width=1.9,
+                             capstyle="round", joinstyle="round")
+
+        label_color = Theme.TEXT if self.active else Theme.MUTED
+        self.create_text(width / 2.0, height - 25, text=self.LABELS[self.mode],
+                         fill=label_color, font=_font(11, "bold"))
+
 
 
 def set_titlebar_dark(root, dark):
@@ -1700,26 +2003,207 @@ def set_titlebar_dark(root, dark):
         pass
 
 
-def build_app_icon():
-    """程序自己的图标：方块底 + 白色放大镜。
+ICON_TAG = "v22"
 
-    没有 .ico 文件也能换掉任务栏上的 Python 图标。直角是刻意的：
-    PhotoImage 的圆角外面没办成透明，填任何颜色都会在深色标题栏上露馅。
+
+def _icon_gradient(t):
+    """图标底色：从上到下的蓝，顶部亮一点，像有光打下来。"""
+    top = (78, 158, 255)
+    bottom = (0, 96, 232)
+    return tuple(int(top[i] + (bottom[i] - top[i]) * t + 0.5) for i in range(3))
+
+
+def _icon_rgba(size):
+    """画一枚图标：连续曲率方底 + 蓝色渐变 + 白色放大镜，镜片里三行字。
+
+    逐像素算覆盖率（形状边缘、圆环内外、手柄两端），不依赖 Pillow，
+    Win7 自带的老 Tk 也能跑。
     """
+    n = 4.0
+    radius = size * 0.26
+    offsets = []
+    steps = 240
+    for index in range(steps):
+        v = (index + 0.5) / steps
+        offsets.append(radius * (1.0 - v ** n) ** (1.0 / n))
+
+    # 镜片与手柄的几何，按 256 的画布比例缩放
+    k = size / 256.0
+    cx, cy, outer, ring = 105 * k, 101 * k, 53 * k, 22 * k
+    inner = outer - ring
+    hx1, hy1, hx2, hy2 = 140 * k, 142 * k, 188 * k, 190 * k
+    handle_w = 24 * k
+
+    out = bytearray(size * size * 4)
+    for y in range(size):
+        # 这一行在形状内从哪开始、到哪结束
+        if y < radius:
+            edge = offsets[min(steps - 1, int(y / radius * steps))]
+        elif y >= size - radius:
+            edge = offsets[min(steps - 1, int((size - 1 - y) / radius * steps))]
+        else:
+            edge = 0.0
+        r, g, b = _icon_gradient(y / float(max(1, size - 1)))
+        row = y * size * 4
+        for x in range(size):
+            if x < edge:
+                cover = 1.0 - (edge - x)
+            elif x > size - edge:
+                cover = 1.0 - (x - (size - edge))
+            else:
+                cover = 1.0
+            if cover <= 0.0:
+                continue
+            if cover > 1.0:
+                cover = 1.0
+
+            pr, pg, pb = r, g, b
+            # 放大镜：圆环 + 手柄（线段距离）
+            dx, dy = x + 0.5 - cx, y + 0.5 - cy
+            dist = (dx * dx + dy * dy) ** 0.5
+            white = 0.0
+            if inner - 0.5 <= dist <= outer + 0.5:
+                white = min(1.0, min(dist - (inner - 0.5), (outer + 0.5) - dist))
+            sx, sy = hx2 - hx1, hy2 - hy1
+            length = (sx * sx + sy * sy) ** 0.5
+            if length > 0:
+                t = ((x + 0.5 - hx1) * sx + (y + 0.5 - hy1) * sy) / (length * length)
+                t = max(0.0, min(1.0, t))
+                px, py = hx1 + sx * t, hy1 + sy * t
+                hd = ((x + 0.5 - px) ** 2 + (y + 0.5 - py) ** 2) ** 0.5
+                if hd <= handle_w / 2.0 + 0.5:
+                    white = max(white, min(1.0, handle_w / 2.0 + 0.5 - hd))
+            # 镜片里给一点通透的亮，像真的玻璃
+            if white == 0.0 and dist < inner:
+                glass = 0.10 * (1.0 - dist / max(1.0, inner))
+                pr = int(pr + (255 - pr) * glass)
+                pg = int(pg + (255 - pg) * glass)
+                pb = int(pb + (255 - pb) * glass)
+            if white > 0.0:
+                pr = int(pr + (255 - pr) * white)
+                pg = int(pg + (255 - pg) * white)
+                pb = int(pb + (255 - pb) * white)
+            index = row + x * 4
+            out[index] = pr
+            out[index + 1] = pg
+            out[index + 2] = pb
+            out[index + 3] = int(cover * 255 + 0.5)
+    return out
+
+
+def _icon_downsample(rgba, size, factor):
+    """整数倍降采样：每个目标像素取 factor×factor 的平均，边缘才干净。"""
+    target = size // factor
+    out = bytearray(target * target * 4)
+    area = float(factor * factor)
+    for ty in range(target):
+        for tx in range(target):
+            acc = [0, 0, 0, 0]
+            for sy in range(factor):
+                base = ((ty * factor + sy) * size + tx * factor) * 4
+                for sx in range(factor):
+                    off = base + sx * 4
+                    acc[0] += rgba[off]
+                    acc[1] += rgba[off + 1]
+                    acc[2] += rgba[off + 2]
+                    acc[3] += rgba[off + 3]
+            off = (ty * target + tx) * 4
+            out[off] = int(acc[0] / area)
+            out[off + 1] = int(acc[1] / area)
+            out[off + 2] = int(acc[2] / area)
+            out[off + 3] = int(acc[3] / area)
+    return out
+
+
+def _icon_frame(size, supersample=3):
+    """按目标尺寸出图。小尺寸先放大画再缩回来，缩放时自然抗锯齿。"""
+    if supersample > 1 and size * supersample <= 768:
+        big = size * supersample
+        return _icon_downsample(_icon_rgba(big), big, supersample)
+    return _icon_rgba(size)
+
+
+def _png_bytes(size, rgba):
+    def chunk(tag, data):
+        return (struct.pack(">I", len(data)) + tag + data +
+                struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff))
+    raw = bytearray()
+    for y in range(size):
+        raw.append(0)
+        raw.extend(rgba[y * size * 4:(y + 1) * size * 4])
+    header = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) +
+            chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
+
+
+def _dib_bytes(size, rgba):
+    """ICO 里的位图帧：BITMAPINFOHEADER + 自下而上的 BGRA + 全零 AND 掩码。"""
+    header = struct.pack("<IiiHHIIiiII", 40, size, size * 2, 1, 32, 0,
+                         size * size * 4, 0, 0, 0, 0)
+    body = bytearray(size * size * 4)
+    for y in range(size):
+        src = (size - 1 - y) * size * 4
+        dst = y * size * 4
+        for x in range(size):
+            s = src + x * 4
+            d = dst + x * 4
+            body[d] = rgba[s + 2]
+            body[d + 1] = rgba[s + 1]
+            body[d + 2] = rgba[s]
+            body[d + 3] = rgba[s + 3]
+    mask_row = ((size + 31) // 32) * 4
+    return header + bytes(body) + b"\x00" * (mask_row * size)
+
+
+def _ico_bytes(sizes):
+    frames = []
+    for size in sizes:
+        frames.append((size, _dib_bytes(size, _icon_frame(size))))
+    head = struct.pack("<HHH", 0, 1, len(frames))
+    offset = 6 + 16 * len(frames)
+    entries = b""
+    blob = b""
+    for size, data in frames:
+        entries += struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32,
+                               len(data), offset)
+        offset += len(data)
+        blob += data
+    return head + entries + blob
+
+
+def _ensure_icon_files():
+    """把图标落到数据目录，返回 (png 路径, ico 路径)。
+
+    任务栏图标要 .ico（带透明通道），Tk 的 iconbitmap 只认文件；窗口图标
+    用同一套生成的 PNG。文件按版本号命名，换了图标设计重新生成即可。
+    """
+    png_path = DATA_DIR / ("app-%s.png" % ICON_TAG)
+    ico_path = DATA_DIR / ("app-%s.ico" % ICON_TAG)
+    try:
+        if not DATA_DIR.is_dir():
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+        if not png_path.is_file():
+            png_path.write_bytes(_png_bytes(256, _icon_rgba(256)))
+        if IS_WINDOWS and not ico_path.is_file():
+            ico_path.write_bytes(_ico_bytes((16, 32, 48, 64, 128, 256)))
+    except Exception:
+        pass
+    return (png_path if png_path.is_file() else None,
+            ico_path if ico_path.is_file() else None)
+
+
+def build_app_icon():
+    """窗口图标。优先用生成好的 PNG，失败时退成一个实心底色方块。"""
     if not _TK_OK:
         return None
-    size = 32
-    image = tk.PhotoImage(width=size, height=size)
-    image.put(Theme.ACCENT, to=(0, 0, size, size))
-
-    cx, cy, radius, thick = 13, 13, 8, 3
-    for y in range(size):
-        for x in range(size):
-            d = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5
-            if radius - thick <= d <= radius:
-                image.put("#ffffff", to=(x, y))
-    for i in range(8):
-        image.put("#ffffff", to=(19 + i, 19 + i, 22 + i, 22 + i))
+    png_path, _ = _ensure_icon_files()
+    if png_path is not None:
+        try:
+            return tk.PhotoImage(file=str(png_path))
+        except Exception:
+            pass
+    image = tk.PhotoImage(width=32, height=32)
+    image.put(Theme.ACCENT, to=(0, 0, 32, 32))
     return image
 
 
@@ -1758,7 +2242,13 @@ SYSTEM_THEME_KEY = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personaliz
 
 
 def system_theme_available():
-    """Win10/11 才有深浅色；Win7 与该注册表项缺失、以及非 Windows 平台都返回 False。"""
+    """这台机器有没有「全局深浅色」这一说。
+
+    Win10/11：有（注册表项）；Win7 与麒麟/UOS 等 Linux：没有；
+    macOS 10.14+：有，读的是 AppleInterfaceStyle。
+    """
+    if IS_MACOS:
+        return True
     if not IS_WINDOWS:
         return False
     try:
@@ -1773,6 +2263,13 @@ def system_theme_available():
 
 
 def system_theme_is_dark():
+    if IS_MACOS:
+        try:
+            done = subprocess.run(["defaults", "read", "-g", "AppleInterfaceStyle"],
+                                  capture_output=True, text=True, timeout=5)
+            return "Dark" in (done.stdout or "")
+        except Exception:
+            return False
     if not IS_WINDOWS:
         return False
     try:
@@ -1800,11 +2297,21 @@ def _broadcast_color_change():
 
 
 def set_system_theme(dark):
-    """切换 Windows 全局深浅色，成功返回 True。
+    """切换全局深浅色，成功返回 True。
 
-    同时写 AppsUseLightTheme（应用）与 SystemUsesLightTheme（系统与任务栏），
-    避免出现「应用深色 + 任务栏浅色」的混搭。
+    Windows：同时写 AppsUseLightTheme（应用）与 SystemUsesLightTheme
+    （系统与任务栏），避免出现「应用深色 + 任务栏浅色」的混搭。
+    macOS：交给 System Events 改外观偏好，等同在系统设置里点一下。
     """
+    if IS_MACOS:
+        script = ('tell application "System Events" to tell appearance preferences '
+                  'to set dark mode to %s' % ("true" if dark else "false"))
+        try:
+            done = subprocess.run(["osascript", "-e", script],
+                                  capture_output=True, timeout=10)
+            return done.returncode == 0
+        except Exception:
+            return False
     if not IS_WINDOWS:
         return False
     value = 0 if dark else 1
@@ -1857,13 +2364,13 @@ def _setup_style():
               foreground=[("selected", Theme.SELECT_FG)])
     style.configure("Treeview.Heading", background=Theme.HEADING,
                     foreground=Theme.MUTED, relief="flat", borderwidth=0,
-                    padding=(6, 9), font=_font(8), lightcolor=Theme.HEADING,
+                    padding=(6, 10), font=_font(9), lightcolor=Theme.HEADING,
                     darkcolor=Theme.HEADING, bordercolor=Theme.HEADING)
     style.map("Treeview.Heading", background=[("active", Theme.HEADING)])
 
     style.configure("Side.Treeview", background=Theme.CARD, fieldbackground=Theme.CARD,
                     foreground=Theme.TEXT, borderwidth=0, relief="flat",
-                    rowheight=Theme.ROW_H - 2, font=_font(9))
+                    rowheight=Theme.ROW_H - 4, font=_font(10))
     style.map("Side.Treeview",
               background=[("selected", Theme.SELECT)],
               foreground=[("selected", Theme.SELECT_FG)])
@@ -1905,11 +2412,12 @@ class SearchWindow:
             u"Ctrl+F 回到搜索框，Esc 清空，F5 重建选中文件夹的索引。")
 
     STYLE_OPTIONS = (("mac", u"标准"), ("compact", u"紧凑"))
-    MODE_OPTIONS = (("light", u"浅色"), ("dark", u"深色"))
+    MODE_OPTIONS = (("light", u""), ("dark", u""))
+    MODE_ICONS = ["sun", "moon"]
 
     PAGES = (
         ("search", u"文件检索", "search"),
-        ("theme", u"系统外观", "theme"),
+        ("theme", u"系统外观", "display"),
         ("settings", u"设置", "sliders"),
     )
 
@@ -1917,7 +2425,7 @@ class SearchWindow:
         "search": (u"文件检索",
                    u"在已索引的文件夹里搜索文档正文，文件名看不出内容的也能找到"),
         "theme": (u"系统外观",
-                  u"切换 Windows 全局深浅色，任务栏与开始菜单会立即跟随"),
+                  u"切换系统全局深浅色，所有应用与任务栏会立即跟随"),
         "settings": (u"设置",
                      u"界面风格、索引库位置与清理"),
     }
@@ -1937,9 +2445,10 @@ class SearchWindow:
         self.nav_items = {}
         self.pages = {}
         self.seg_mode = None
-        self.seg_page_mode = None
         self.seg_style = None
-        self.btn_system = None
+        self.tiles = {}
+        self.theme_state = None
+        self.theme_hint = None
         self.db_label = None
 
         saved = _load_settings()
@@ -1947,8 +2456,8 @@ class SearchWindow:
         style = saved.get("style") or "mac"
 
         root.title(u"WindowsTools 工具箱")
-        root.geometry("1200x760")
-        root.minsize(980, 620)
+        root.geometry("1180x760")
+        root.minsize(1020, 660)
         resolve_ui_font(root)
         Theme.apply(style, mode)
         _setup_style()
@@ -1957,6 +2466,14 @@ class SearchWindow:
         if self._icon is not None:
             try:
                 root.iconphoto(True, self._icon)
+            except Exception:
+                pass
+        if IS_WINDOWS:
+            # 任务栏与 Alt+Tab 只认 .ico；iconphoto 那个是窗口左上角的小图
+            try:
+                _, ico_path = _ensure_icon_files()
+                if ico_path is not None:
+                    root.iconbitmap(default=str(ico_path))
             except Exception:
                 pass
         set_titlebar_dark(root, Theme.MODE == "dark")
@@ -1980,15 +2497,16 @@ class SearchWindow:
         self.nav_items = {}
         self.pages = {}
         self.seg_mode = None
-        self.seg_page_mode = None
         self.seg_style = None
-        self.btn_system = None
+        self.tiles = {}
+        self.theme_state = None
+        self.theme_hint = None
 
         self._build_sidebar()
 
         self.content = tk.Frame(self.root, bg=Theme.BG)
         self.content.pack(side="left", fill="both", expand=True,
-                          padx=(0, 16), pady=14)
+                          padx=(22, 22), pady=20)
 
         self.pages["search"] = self._build_search_page()
         self.pages["theme"] = self._build_theme_page()
@@ -2009,41 +2527,45 @@ class SearchWindow:
         bar.pack_propagate(False)
         self.sidebar = bar
 
-        head = tk.Frame(bar, bg=Theme.SIDEBAR, padx=18, pady=0)
-        head.pack(side="top", fill="x", pady=(20, 14))
+        head = tk.Frame(bar, bg=Theme.SIDEBAR, padx=22, pady=0)
+        head.pack(side="top", fill="x", pady=(24, 20))
         tk.Label(head, text=u"WindowsTools", bg=Theme.SIDEBAR, fg=Theme.TEXT,
                  font=_font(13, "bold"), anchor="w").pack(fill="x")
         tk.Label(head, text=u"本地工具集", bg=Theme.SIDEBAR, fg=Theme.FAINT,
-                 font=_font(8), anchor="w").pack(fill="x", pady=(1, 0))
+                 font=_font(9), anchor="w").pack(fill="x", pady=(3, 0))
 
-        nav = tk.Frame(bar, bg=Theme.SIDEBAR, padx=10)
+        nav = tk.Frame(bar, bg=Theme.SIDEBAR, padx=12)
         nav.pack(side="top", fill="x")
         for key, label, icon in self.PAGES:
             item = NavItem(nav, key, label, icon, self.show_page,
-                           height=34, font_size=10, under=Theme.SIDEBAR)
-            item.pack(fill="x", pady=1)
+                           height=36, font_size=10, under=Theme.SIDEBAR)
+            item.pack(fill="x", pady=2)
             self.nav_items[key] = item
 
-        foot = tk.Frame(bar, bg=Theme.SIDEBAR, padx=16, pady=14)
+        foot = tk.Frame(bar, bg=Theme.SIDEBAR, padx=12, pady=18)
         foot.pack(side="bottom", fill="x")
-        tk.Label(foot, text=u"界面明暗", bg=Theme.SIDEBAR, fg=Theme.FAINT,
-                 font=_font(8), anchor="w").pack(fill="x", pady=(0, 6))
         self.seg_mode = Segmented(foot, self.MODE_OPTIONS, Theme.MODE,
-                                  self._switch_mode, height=24, font_size=8,
-                                  padx=11, under=Theme.SIDEBAR)
+                                  self._switch_mode, height=28, padx=8,
+                                  under=Theme.SIDEBAR, icons=self.MODE_ICONS)
         self.seg_mode.pack(anchor="w")
 
-        _hairline(bar).pack(side="bottom", fill="x", padx=16)
+        _hairline(bar).pack(side="bottom", fill="x", padx=18)
 
-    def _page_header(self, parent, key):
+    def _page_header(self, parent, key, trailing=None):
         title, subtitle = self.PAGE_HEADERS[key]
         head = tk.Frame(parent, bg=Theme.BG)
-        head.pack(fill="x", pady=(0, 12))
-        tk.Label(head, text=title, bg=Theme.BG, fg=Theme.TEXT,
-                 font=_font(17, "bold"), anchor="w").pack(fill="x")
-        sub = tk.Label(head, text=subtitle, bg=Theme.BG, fg=Theme.MUTED,
-                       font=_font(9), anchor="w", justify="left")
-        sub.pack(fill="x", pady=(2, 0))
+        head.pack(fill="x", pady=(0, 16))
+        text = tk.Frame(head, bg=Theme.BG)
+        text.pack(side="left", fill="x", expand=True)
+        tk.Label(text, text=title, bg=Theme.BG, fg=Theme.TEXT,
+                 font=_font(19, "bold"), anchor="w").pack(fill="x")
+        sub = tk.Label(text, text=subtitle, bg=Theme.BG, fg=Theme.MUTED,
+                       font=_font(10), anchor="w", justify="left")
+        sub.pack(fill="x", pady=(4, 0))
+        if trailing is not None:
+            holder = tk.Frame(head, bg=Theme.BG)
+            holder.pack(side="right", anchor="n")
+            trailing(holder)
         return sub
 
     def show_page(self, key, focus=True):
@@ -2069,28 +2591,28 @@ class SearchWindow:
         page = tk.Frame(self.content, bg=Theme.BG)
         self.summary = self._page_header(page, "search")
 
-        field_wrap = tk.Frame(page, bg=Theme.BG, height=34)
+        field_wrap = tk.Frame(page, bg=Theme.BG, height=40)
         field_wrap.pack(fill="x")
         field_wrap.pack_propagate(False)
         self.field = RoundPanel(field_wrap, radius=Theme.RADIUS_FIELD,
                                 fill=Theme.FIELD, under=Theme.BG, pad=0,
-                                border=Theme.FIELD_BORDER)
+                                border=Theme.FIELD_BORDER, shadow=False)
         self.field.pack(fill="both", expand=True)
 
         box = self.field.inner
-        glass = tk.Canvas(box, width=16, height=16, bg=Theme.FIELD,
+        glass = tk.Canvas(box, width=18, height=18, bg=Theme.FIELD,
                           highlightthickness=0, bd=0)
-        glass.pack(side="left", padx=(11, 8))
-        _draw_icon(glass, "search", 0, 0, 16, Theme.FAINT, 1.4)
+        glass.pack(side="left", padx=(14, 9))
+        _draw_icon(glass, "search", 0, 0, 18, Theme.FAINT, 1.5)
 
         self.clear_btn = tk.Label(box, text=u"\u00d7", bg=Theme.FIELD,
-                                  fg=Theme.FAINT, font=_font(13), cursor="hand2")
+                                  fg=Theme.FAINT, font=_font(14), cursor="hand2")
         self.clear_btn.bind("<Button-1>", lambda event: self.clear_search())
 
-        self.entry = tk.Entry(box, font=_font(10), relief="flat", bd=0,
+        self.entry = tk.Entry(box, font=_font(11), relief="flat", bd=0,
                               bg=Theme.FIELD, fg=Theme.FAINT,
                               insertbackground=Theme.TEXT, highlightthickness=0)
-        self.entry.pack(side="left", fill="both", expand=True, padx=(0, 10))
+        self.entry.pack(side="left", fill="both", expand=True, padx=(0, 12))
         self.entry.insert(0, self.PLACEHOLDER)
         self.entry.configure(insertwidth=1, insertbackground=Theme.FIELD)
         self.entry.bind("<FocusIn>", self._on_focus_in)
@@ -2101,7 +2623,7 @@ class SearchWindow:
         self.entry.bind("<Down>", self._jump_to_results)
 
         line = tk.Frame(page, bg=Theme.BG)
-        line.pack(fill="x", pady=(8, 0))
+        line.pack(fill="x", pady=(10, 0))
         self.status = tk.Label(line, text="", bg=Theme.BG, fg=Theme.MUTED,
                                font=_font(9), anchor="w")
         self.status.pack(side="left")
@@ -2109,37 +2631,37 @@ class SearchWindow:
                                         style="Thin.Horizontal.TProgressbar")
 
         body = tk.Frame(page, bg=Theme.BG)
-        body.pack(fill="both", expand=True, pady=(12, 0))
+        body.pack(fill="both", expand=True, pady=(Theme.GAP, 0))
 
-        side_wrap = tk.Frame(body, bg=Theme.BG, width=262)
+        side_wrap = tk.Frame(body, bg=Theme.BG, width=272)
         side_wrap.pack(side="left", fill="y")
         side_wrap.pack_propagate(False)
         side = RoundPanel(side_wrap, border=Theme.BORDER)
         side.pack(fill="both", expand=True)
 
         head = tk.Frame(side.inner, bg=Theme.CARD)
-        head.pack(fill="x", pady=(0, 10))
+        head.pack(fill="x", pady=(0, 12))
         tk.Label(head, text=u"索引文件夹", bg=Theme.CARD, fg=Theme.TEXT,
-                 font=_font(10, "bold")).pack(side="left")
+                 font=_font(11, "bold")).pack(side="left")
         self.folder_count = tk.Label(head, text="", bg=Theme.CARD,
                                      fg=Theme.FAINT, font=_font(9))
         self.folder_count.pack(side="right")
 
         actions = tk.Frame(side.inner, bg=Theme.CARD)
-        actions.pack(side="bottom", fill="x", pady=(10, 0))
+        actions.pack(side="bottom", fill="x", pady=(12, 0))
 
         self.btn_add = RoundButton(actions, u"添加文件夹", self.choose_folder,
-                                   kind="primary", height=32, under=Theme.CARD)
+                                   kind="primary", height=34, under=Theme.CARD)
         self.btn_add.pack(side="top", fill="x")
 
         second = tk.Frame(actions, bg=Theme.CARD)
-        second.pack(side="top", fill="x", pady=(6, 0))
+        second.pack(side="top", fill="x", pady=(8, 0))
         self.btn_refresh = RoundButton(second, u"更新索引", self.reindex_selected,
-                                       height=30, under=Theme.CARD)
+                                       height=32, under=Theme.CARD)
         self.btn_refresh.pack(side="left", fill="x", expand=True)
         self.btn_remove = RoundButton(second, u"移除", self.remove_selected,
-                                      height=30, under=Theme.CARD)
-        self.btn_remove.pack(side="left", fill="x", expand=True, padx=(6, 0))
+                                      height=32, under=Theme.CARD)
+        self.btn_remove.pack(side="left", fill="x", expand=True, padx=(8, 0))
 
         holder = tk.Frame(side.inner, bg=Theme.CARD)
         holder.pack(fill="both", expand=True)
@@ -2160,35 +2682,36 @@ class SearchWindow:
                                      text=u"还没有索引文件夹\n点下面的“添加文件夹”")
 
         main = tk.Frame(body, bg=Theme.BG)
-        main.pack(side="left", fill="both", expand=True, padx=(12, 0))
+        main.pack(side="left", fill="both", expand=True, padx=(Theme.GAP, 0))
 
-        pv_wrap = tk.Frame(main, bg=Theme.BG, height=128)
-        pv_wrap.pack(side="bottom", fill="x", pady=(12, 0))
+        pv_wrap = tk.Frame(main, bg=Theme.BG, height=150)
+        pv_wrap.pack(side="bottom", fill="x", pady=(Theme.GAP, 0))
         pv_wrap.pack_propagate(False)
-        pv = RoundPanel(pv_wrap, border=Theme.BORDER, pad=14)
+        pv = RoundPanel(pv_wrap, border=Theme.BORDER, pad=16)
         pv.pack(fill="both", expand=True)
 
         head_row = tk.Frame(pv.inner, bg=Theme.CARD)
         head_row.pack(fill="x")
         self.pv_name = tk.Label(head_row, text=u"预览", bg=Theme.CARD,
-                                fg=Theme.TEXT, font=_font(10, "bold"), anchor="w")
+                                fg=Theme.TEXT, font=_font(11, "bold"), anchor="w")
         self.pv_name.pack(side="left")
         self.pv_path = tk.Label(head_row, text="", bg=Theme.CARD, fg=Theme.FAINT,
-                                font=_font(8), anchor="e")
+                                font=_font(9), anchor="e")
         self.pv_path.pack(side="right")
 
-        pv_box = RoundPanel(pv.inner, radius=Theme.RADIUS_CTRL,
-                            fill=Theme.PREVIEW, under=Theme.CARD, pad=8)
-        pv_box.pack(fill="both", expand=True, pady=(8, 0))
+        pv_box = RoundPanel(pv.inner, radius=Theme.RADIUS_INNER,
+                            fill=Theme.PREVIEW, under=Theme.CARD, pad=10,
+                            shadow=False)
+        pv_box.pack(fill="both", expand=True, pady=(10, 0))
         self.pv_text = self._make_preview_text(pv_box.inner, Theme.PREVIEW)
 
         card = RoundPanel(main, border=Theme.BORDER)
         card.pack(fill="both", expand=True)
 
         rhead = tk.Frame(card.inner, bg=Theme.CARD)
-        rhead.pack(fill="x", pady=(0, 8))
+        rhead.pack(fill="x", pady=(0, 10))
         tk.Label(rhead, text=u"搜索结果", bg=Theme.CARD, fg=Theme.TEXT,
-                 font=_font(10, "bold")).pack(side="left")
+                 font=_font(11, "bold")).pack(side="left")
         self.result_count = tk.Label(rhead, text="", bg=Theme.CARD,
                                      fg=Theme.FAINT, font=_font(9))
         self.result_count.pack(side="right")
@@ -2202,99 +2725,94 @@ class SearchWindow:
     # ------------------------------------------------------------ 系统外观页
     def _build_theme_page(self):
         page = tk.Frame(self.content, bg=Theme.BG)
-        self._page_header(page, "theme")
 
-        card = RoundPanel(page, border=Theme.BORDER, auto_height=True)
-        card.pack(fill="x")
+        def trailing(holder):
+            if system_theme_available():
+                RoundButton(holder, u"系统颜色设置", self.open_color_settings,
+                            kind="ghost", height=30, font_size=10, padx=10,
+                            icon="sliders", under=Theme.BG).pack(side="right")
 
-        row = tk.Frame(card.inner, bg=Theme.CARD)
-        row.pack(fill="x")
+        self._page_header(page, "theme", trailing)
 
-        badge_wrap = tk.Frame(row, bg=Theme.CARD, width=44, height=44)
-        badge_wrap.pack(side="left")
-        badge_wrap.pack_propagate(False)
-        badge = RoundPanel(badge_wrap, radius=Theme.RADIUS_CTRL + 4,
-                           fill=Theme.ACCENT, under=Theme.CARD, pad=0)
-        badge.pack(fill="both", expand=True)
-        glyph = tk.Canvas(badge.inner, width=24, height=24,
-                          bg=Theme.ACCENT, highlightthickness=0, bd=0)
-        glyph.place(relx=0.5, rely=0.5, anchor="center")
-        _draw_icon(glyph, "theme", 0, 0, 24, Theme.ON_ACCENT, 1.7)
+        if not system_theme_available():
+            card = RoundPanel(page, border=Theme.BORDER, auto_height=True)
+            card.pack(fill="x")
+            row = tk.Frame(card.inner, bg=Theme.CARD)
+            row.pack(fill="x", pady=10)
+            icon = tk.Canvas(row, width=22, height=22, bg=Theme.CARD,
+                             highlightthickness=0, bd=0)
+            icon.pack(side="left", padx=(2, 12))
+            _draw_icon(icon, "display", 0, 0, 22, Theme.FAINT, 1.5)
+            self.theme_hint = tk.Label(
+                row, text=u"这台机器的外观由系统自己决定，没有全局深浅色开关",
+                bg=Theme.CARD, fg=Theme.MUTED, font=_font(10), anchor="w")
+            self.theme_hint.pack(side="left")
+            return page
 
-        text = tk.Frame(row, bg=Theme.CARD)
-        text.pack(side="left", fill="x", expand=True, padx=(14, 12))
-        self.theme_state = tk.Label(text, text="", bg=Theme.CARD, fg=Theme.TEXT,
-                                    font=_font(11, "bold"), anchor="w")
-        self.theme_state.pack(fill="x")
-        self.theme_hint = tk.Label(text, text="", bg=Theme.CARD, fg=Theme.MUTED,
-                                   font=_font(9), anchor="w", justify="left",
-                                   wraplength=430)
-        self.theme_hint.pack(fill="x", pady=(3, 0))
+        card = tk.Frame(page, bg=Theme.BG)
+        card.pack(fill="both", expand=True, pady=(6, 0))
 
-        if system_theme_available():
-            self.btn_system = RoundButton(row, u"", self.toggle_system_theme,
-                                          kind="primary", height=32, width=158,
-                                          under=Theme.CARD)
-            self.btn_system.pack(side="right")
-
-        mode_card = RoundPanel(page, border=Theme.BORDER, auto_height=True)
-        mode_card.pack(fill="x", pady=(14, 0))
-
-        row2 = tk.Frame(mode_card.inner, bg=Theme.CARD)
-        row2.pack(fill="x")
-        left2 = tk.Frame(row2, bg=Theme.CARD)
-        left2.pack(side="left", fill="x", expand=True)
-        tk.Label(left2, text=u"本窗口明暗", bg=Theme.CARD, fg=Theme.TEXT,
-                 font=_font(10, "bold"), anchor="w").pack(fill="x")
-        tk.Label(left2, text=u"只影响这个窗口，不改 Windows 设置；选完会记住。",
-                 bg=Theme.CARD, fg=Theme.MUTED, font=_font(9), anchor="w",
-                 justify="left", wraplength=430).pack(fill="x", pady=(3, 0))
-        self.seg_page_mode = Segmented(row2, self.MODE_OPTIONS, Theme.MODE,
-                                       self._switch_mode, height=26,
-                                       font_size=9, under=Theme.CARD)
-        self.seg_page_mode.pack(side="right")
-
-        note = tk.Frame(page, bg=Theme.BG)
-        note.pack(fill="x", pady=(10, 0))
-        tk.Label(note,
-                 text=u"上面的按钮改的是 Windows 全局设置，和其他应用共用；"
-                      u"本窗口自己的明暗由这一页和左下角单独控制。",
-                 bg=Theme.BG, fg=Theme.FAINT, font=_font(8), anchor="w",
-                 justify="left", wraplength=620).pack(fill="x")
-
-        if system_theme_available():
-            more = tk.Frame(page, bg=Theme.BG)
-            more.pack(fill="x", pady=(8, 0))
-            RoundButton(more, u"打开 Windows 颜色设置", self.open_color_settings,
-                        kind="link", height=24, font_size=9, padx=0,
-                        under=Theme.BG).pack(side="left")
+        row = tk.Frame(card, bg=Theme.BG)
+        row.pack(expand=True)   # 只有两张缩略图，撑开居中，别全堆在页头下面
+        row.columnconfigure(0, weight=1)
+        row.columnconfigure(3, weight=1)
+        dark = system_theme_is_dark()
+        for index, mode in enumerate(("light", "dark")):
+            tile = AppearanceTile(row, mode, self.pick_system_mode,
+                                  active=((mode == "dark") == dark),
+                                  under=Theme.BG)
+            tile.grid(row=0, column=index + 1,
+                      padx=(0, 20) if index == 0 else (0, 0))
+            self.tiles[mode] = tile
 
         return page
 
     def _refresh_theme_page(self):
-        available = system_theme_available()
-        dark = system_theme_is_dark() if available else False
-        if not available:
-            self.theme_state.configure(text=u"当前系统没有深色模式")
-            self.theme_hint.configure(
-                text=u"这个功能需要 Windows 10 及以上。Win7 与麒麟系统本身"
-                     u"没有系统级深浅色开关，所以这里不提供按钮。")
+        if not self.tiles:
             return
-        self.theme_state.configure(
-            text=u"Windows 当前：%s模式" % (u"深色" if dark else u"浅色"))
-        self.theme_hint.configure(
-            text=u"点右侧按钮会在深色与浅色之间切换，本窗口会跟着变成同一种明暗。")
-        if self.btn_system is not None:
-            self.btn_system.set_text(u"切换到深色" if not dark else u"切换到浅色")
+        dark = system_theme_is_dark()
+        for mode, tile in self.tiles.items():
+            tile.set_active((mode == "dark") == dark)
+
+    def pick_system_mode(self, mode):
+        """点了哪张外观预览，就把系统切到那一种明暗。"""
+        if self.busy:
+            self.update_status(u"正在索引中，完成后再切换系统外观")
+            return
+        if not system_theme_available():
+            self.update_status(u"当前系统没有全局深浅色")
+            return
+        target_dark = (mode == "dark")
+        if system_theme_is_dark() == target_dark:
+            return
+        if not set_system_theme(target_dark):
+            self.update_status(u"切换失败：可能是权限被限制")
+            return
+        done = u"系统已切到%s模式" % (u"深色" if target_dark else u"浅色")
+
+        def apply():
+            self._apply_theme(mode=mode)
+            self.update_status(done)
+
+        # 点的是预览片本身，等这次事件走完再拆界面重建
+        self.root.after(10, apply)
+
+    def toggle_system_theme(self):
+        """旧入口，留给验证脚本与命令行：在深浅之间翻一下。"""
+        self.pick_system_mode("light" if system_theme_is_dark() else "dark")
 
     def open_color_settings(self):
         try:
             if IS_WINDOWS:
                 os.startfile("ms-settings:colors")
+            elif IS_MACOS:
+                subprocess.Popen(["open",
+                                  "x-apple.systempreferences:com.apple"
+                                  ".Appearance-Settings.extension"])
             else:
                 return
         except Exception:
-            self.update_status(u"打不开系统设置，请手动在设置里找“颜色”")
+            self.update_status(u"打不开系统设置，请手动在设置里找“外观”")
 
     # ------------------------------------------------------------ 设置页
     def _build_settings_page(self):
@@ -2309,24 +2827,24 @@ class SearchWindow:
         left = tk.Frame(row, bg=Theme.CARD)
         left.pack(side="left", fill="x", expand=True)
         tk.Label(left, text=u"界面风格", bg=Theme.CARD, fg=Theme.TEXT,
-                 font=_font(10, "bold"), anchor="w").pack(fill="x")
-        tk.Label(left, text=u"标准是 macOS 观感；紧凑接近传统 Windows 软件，"
-                            u"行更密、直角、带细描边。",
-                 bg=Theme.CARD, fg=Theme.MUTED, font=_font(9), anchor="w",
-                 justify="left", wraplength=520).pack(fill="x", pady=(3, 0))
+                 font=_font(11, "bold"), anchor="w").pack(fill="x")
+        tk.Label(left, text=u"标准是 macOS 观感：大圆角、留白足；紧凑更接近"
+                            u"传统 Windows 软件，行更密、描边更硬。",
+                 bg=Theme.CARD, fg=Theme.MUTED, font=_font(10), anchor="w",
+                 justify="left", wraplength=520).pack(fill="x", pady=(4, 0))
 
         self.seg_style = Segmented(row, self.STYLE_OPTIONS, Theme.STYLE,
-                                   self._switch_style, height=26, font_size=9,
+                                   self._switch_style, height=28, font_size=10,
                                    under=Theme.CARD)
         self.seg_style.pack(side="right")
 
         db_card = RoundPanel(page, border=Theme.BORDER, auto_height=True)
-        db_card.pack(fill="x", pady=(14, 0))
+        db_card.pack(fill="x", pady=(Theme.GAP, 0))
 
         db_head = tk.Frame(db_card.inner, bg=Theme.CARD)
         db_head.pack(fill="x")
         tk.Label(db_head, text=u"索引库", bg=Theme.CARD, fg=Theme.TEXT,
-                 font=_font(10, "bold"), anchor="w").pack(side="left")
+                 font=_font(11, "bold"), anchor="w").pack(side="left")
         self.db_label = tk.Label(db_head, text="", bg=Theme.CARD, fg=Theme.FAINT,
                                  font=_font(9), anchor="e")
         self.db_label.pack(side="right")
@@ -2335,29 +2853,29 @@ class SearchWindow:
                                       bg=Theme.CARD, fg=Theme.MUTED,
                                       font=_font(9), anchor="w", justify="left",
                                       wraplength=620)
-        self.db_path_label.pack(fill="x", pady=(6, 10))
+        self.db_path_label.pack(fill="x", pady=(6, 12))
 
         buttons = tk.Frame(db_card.inner, bg=Theme.CARD)
         buttons.pack(fill="x")
-        RoundButton(buttons, u"打开所在文件夹", self.open_data_dir, height=28,
-                    font_size=9, under=Theme.CARD).pack(side="left")
+        RoundButton(buttons, u"打开所在文件夹", self.open_data_dir, height=32,
+                    font_size=10, under=Theme.CARD).pack(side="left")
         RoundButton(buttons, u"清空索引", self.clear_index, kind="danger",
-                    height=28, font_size=9, under=Theme.CARD).pack(side="left",
-                                                                 padx=(8, 0))
+                    height=32, font_size=10, under=Theme.CARD).pack(
+                        side="left", padx=(8, 0))
 
         about = RoundPanel(page, border=Theme.BORDER, auto_height=True)
-        about.pack(fill="x", pady=(14, 0))
+        about.pack(fill="x", pady=(Theme.GAP, 0))
         tk.Label(about.inner, text=u"关于", bg=Theme.CARD, fg=Theme.TEXT,
-                 font=_font(10, "bold"), anchor="w").pack(fill="x")
+                 font=_font(11, "bold"), anchor="w").pack(fill="x")
         tk.Label(about.inner,
                  text=u"WindowsTools %s　·　Python 3.8+　·　SQLite FTS5 + 中文 bigram"
                       % APP_VERSION,
-                 bg=Theme.CARD, fg=Theme.MUTED, font=_font(9), anchor="w",
+                 bg=Theme.CARD, fg=Theme.MUTED, font=_font(10), anchor="w",
                  justify="left").pack(fill="x", pady=(4, 0))
         tk.Label(about.inner,
                  text=u"支持 txt / md / doc / docx / xls / xlsx / ppt / pptx / pdf / wps / et / dps。"
                       u"索引只存在本机，不上传任何内容。",
-                 bg=Theme.CARD, fg=Theme.FAINT, font=_font(8), anchor="w",
+                 bg=Theme.CARD, fg=Theme.FAINT, font=_font(9), anchor="w",
                  justify="left", wraplength=620).pack(fill="x", pady=(4, 0))
 
         return page
@@ -2397,8 +2915,8 @@ class SearchWindow:
         self.tree.heading("name", text=u"文件名", anchor="w")
         self.tree.heading("folder", text=u"所在文件夹", anchor="w")
         self.tree.heading("snippet", text=u"命中片段", anchor="w")
-        self.tree.column("name", width=200, minwidth=140, anchor="w", stretch=False)
-        self.tree.column("folder", width=150, minwidth=100, anchor="w", stretch=False)
+        self.tree.column("name", width=210, minwidth=140, anchor="w", stretch=False)
+        self.tree.column("folder", width=160, minwidth=100, anchor="w", stretch=False)
         self.tree.column("snippet", width=340, minwidth=140, anchor="w", stretch=True)
         self.tree.pack(side="left", fill="both", expand=True)
         scroll = ttk.Scrollbar(table, orient="vertical",
@@ -2433,9 +2951,8 @@ class SearchWindow:
 
     # ------------------------------------------------------------ 外观切换
     def _sync_theme_switches(self):
-        for widget in (self.seg_mode, self.seg_page_mode):
-            if widget is not None:
-                widget.set_value(Theme.MODE)
+        if self.seg_mode is not None:
+            self.seg_mode.set_value(Theme.MODE)
         if self.seg_style is not None:
             self.seg_style.set_value(Theme.STYLE)
 
@@ -2448,35 +2965,6 @@ class SearchWindow:
         if style == Theme.STYLE:
             return
         self.root.after(10, lambda: self._apply_theme(style=style))
-
-    # -------------------------------------------------------- 系统深浅色切换
-    def toggle_system_theme(self):
-        """改 Windows 全局主题，并让本窗口跟到同一明暗。
-
-        按钮只是入口，真正的写盘逻辑在 set_system_theme 里，和 theme-switcher
-        的 PowerShell 版本做的是同一件事。
-        """
-        if self.busy:
-            self.update_status(u"正在索引中，完成后再切换系统主题")
-            return
-        if not system_theme_available():
-            self.update_status(u"当前系统不支持深色模式（需要 Windows 10 及以上）")
-            return
-
-        target_dark = not system_theme_is_dark()
-        if not set_system_theme(target_dark):
-            self.update_status(u"切换失败：没能写入注册表，可能是权限被限制")
-            return
-
-        mode = "dark" if target_dark else "light"
-        done = u"已把 Windows 切到%s模式" % (u"深色" if target_dark else u"浅色")
-
-        def apply():
-            self._apply_theme(mode=mode)
-            self.update_status(done)
-
-        # 点的是控件本身，等这次事件走完再拆界面重建
-        self.root.after(10, apply)
 
     def _switch_theme(self, mode):
         """旧名字，保留给验证脚本调用。"""
