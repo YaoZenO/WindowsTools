@@ -1,0 +1,88 @@
+﻿========================================
+  安装步骤 · 银河麒麟 / 中标麒麟 / UOS
+========================================
+
+
+【一】先跑体检
+
+  打开终端，进到本文件夹：
+
+    cd ~/下载/全文检索
+    sh 体检.sh
+
+  它会逐项检查 Python 版本、SQLite
+  全文索引支持、tkinter、解析库、
+  图形会话，缺什么写得明明白白。
+
+  看完再决定要不要装东西，
+  多数麒麟机器什么都不用装。
+
+
+【二】装 Python（缺了才装）
+
+  银河麒麟 V10 / UOS / Ubuntu：
+
+    sudo apt update
+    sudo apt install python3 python3-tk
+
+  中标麒麟 / NeoKylin（RPM 系）：
+
+    sudo yum install python3 python3-tkinter
+
+  python3-tk 是图形界面库。没有它
+  只能命令行检索，界面打不开。
+
+
+【三】给启动脚本加执行权限
+
+  在终端里执行一次：
+
+    chmod +x 启动检索.sh 体检.sh
+
+  之后双击「启动检索.sh」即可。
+
+  若双击只是打开了文本编辑器，
+  右键该文件 →「属性」→ 权限 →
+  勾选「允许作为程序执行文件」。
+  或者右键 →「运行」。
+
+
+【四】试用（和 Windows 一模一样的四步）
+
+  1. 双击「启动检索.sh」
+  2. 「添加文件夹」→ 选「示例文件」
+  3. 点「更新索引」
+  4. 搜「论坛」
+
+  确认通了，再索引你自己的目录。
+
+
+【五】服务器版没有图形界面
+
+  命令行照样能用：
+
+    python3 ftsearch.py index ~/资料
+    python3 ftsearch.py search 关键词
+    python3 ftsearch.py stats
+
+
+【六】报错怎么办
+
+  apt 提示找不到 python3-tk
+    麒麟源里可能叫 python3-tkinter，
+    试：sudo apt install python3-tkinter
+
+  界面里中文是方块
+    缺中文字体：
+    sudo apt install fonts-noto-cjk
+
+  提示 database is locked
+    同时开了两个窗口。关掉一个，
+    或等几秒重试。
+
+  提示 Permission denied
+    没加执行权限，回到【三】。
+
+  双击 sh 只是打开文本
+    Linux 桌面默认不执行脚本，
+    见【三】的最后一段。
