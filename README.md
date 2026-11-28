@@ -73,6 +73,7 @@ python ftsearch.py stats
   - xlrd 2.0.1、olefile 0.47、typing_extensions 4.12.2
 - 老格式解析：`.doc` 走 OLE2 piece table，`.ppt` 读 TextCharsAtom / TextBytesAtom，`.xls` 交给 xlrd，`.wps/.et/.dps` 按 OLE2 内部流名路由。
 - 界面是 tkinter + ttk（固定 `clam` 主题保证 Windows 与 Linux 观感一致），圆角卡片用逐像素抗锯齿的 Canvas 贴图实现。
+- 改完界面先跑 `dev/` 下的两个回归脚本（`verify_ui.py`、`verify_system_theme.py`），再截图肉眼确认；容器与截图的做法写在 `dev/README.md`。
 
 ## 状态
 

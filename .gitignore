@@ -7,6 +7,8 @@ venv/
 
 # 构建、截图等中间产物
 _build/
+_dist/
+_shots/
 dist/
 build/
 *.xwd
