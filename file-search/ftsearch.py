@@ -1922,6 +1922,16 @@ def _icon_primitives(name, size, width):
                            width), "fg"))
             prims.append((("disc", size * frac, ly,
                            max(1.9, width * 1.35)), "fg"))
+    elif name == "hint":
+        # 细圈 + 一个很小的感叹号：缩在标题旁边，不抢注意力，但一眼能看出
+        # 是"点我看看这是啥"
+        radius = size * 0.47
+        prims.append((("ring", cx, cy, radius, max(1.0, size * 0.075)), "fg"))
+        bar = max(1.1, size * 0.115)
+        prims.append((("line", cx, cy - size * 0.235, cx, cy - size * 0.03,
+                       bar), "fg"))
+        prims.append((("disc", cx, cy + size * 0.175,
+                       max(0.8, size * 0.062)), "fg"))
     elif name == "info":
         # 实心圆底 + 反白感叹号：空心细圈在小尺寸下会被看成向下的箭头
         radius = size * 0.48
@@ -1998,20 +2008,64 @@ def _draw_icon(canvas, name, x, y, size, color, width=1.5, bg=None):
                             anchor="nw")
 
 
-def _inline_hint(parent, text, bg=None, font_size=9, padx=4):
-    """在标题旁边放一个小小的灰色感叹号，鼠标停上去解释这块是干什么的。
+def _round_window(window, width, height, radius):
+    """把窗口裁成圆角矩形（Windows 专用）。其他平台保持直角，不影响使用。"""
+    if not IS_WINDOWS:
+        return
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        gdi32 = ctypes.windll.gdi32
+        user32.GetParent.restype = ctypes.c_void_p
+        user32.GetParent.argtypes = [ctypes.c_void_p]
+        gdi32.CreateRoundRectRgn.restype = ctypes.c_void_p
+        gdi32.CreateRoundRectRgn.argtypes = [ctypes.c_int] * 4 + [ctypes.c_int] * 2
+        user32.SetWindowRgn.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                        ctypes.c_int]
+        window.update_idletasks()
+        hwnd = user32.GetParent(ctypes.c_void_p(window.winfo_id()))
+        if not hwnd:
+            hwnd = window.winfo_id()
+        # +1 是把右/下边界也包进去，否则最后一列像素会被裁掉
+        region = gdi32.CreateRoundRectRgn(0, 0, int(width) + 1, int(height) + 1,
+                                          int(radius * 2), int(radius * 2))
+        if region:
+            # SetWindowRgn 会接管这个 region，不要自己 DeleteObject
+            user32.SetWindowRgn(ctypes.c_void_p(hwnd), ctypes.c_void_p(region),
+                                True)
+    except Exception:
+        pass
+
+
+def _inline_hint(parent, text, bg=None, size=14, padx=4):
+    """在标题旁边放一个小小的带圈感叹号，鼠标停上去解释这块是干什么的。
 
     只用在标题上：按钮上再挂一个感叹号会挤成一排小符号，反而更乱，
     按钮的解释挂在按钮自己的 Tooltip 上。
     """
-    label = tk.Label(parent, text=u"!", bg=bg or Theme.CARD,
-                     fg=Theme.FAINT, font=_font(font_size, "bold"),
-                     cursor="hand2")
-    label.pack(side="left", padx=(padx, 0))
-    label.bind("<Enter>", lambda event: label.configure(fg=Theme.MUTED))
-    label.bind("<Leave>", lambda event: label.configure(fg=Theme.FAINT))
-    Tooltip(label, text)
-    return label
+    under = bg or Theme.CARD
+    dot = _BASE_CANVAS(parent, width=size, height=size, bg=under,
+                       highlightthickness=0, bd=0, cursor="hand2")
+    dot.pack(side="left", padx=(padx, 0))
+    dot._hint_photo = _icon_photo("hint", size, Theme.FAINT, under, 1.0)
+    if dot._hint_photo is not None:
+        dot.create_image(0, 0, image=dot._hint_photo, anchor="nw")
+    dot._hint_on = _icon_photo("hint", size, Theme.MUTED, under, 1.0)
+
+    def enter(event=None):
+        dot.delete("all")
+        if dot._hint_on is not None:
+            dot.create_image(0, 0, image=dot._hint_on, anchor="nw")
+
+    def leave(event=None):
+        dot.delete("all")
+        if dot._hint_photo is not None:
+            dot.create_image(0, 0, image=dot._hint_photo, anchor="nw")
+
+    dot.bind("<Enter>", enter)
+    dot.bind("<Leave>", leave)
+    Tooltip(dot, text)
+    return dot
 
 
 class Tooltip:
@@ -2061,17 +2115,52 @@ class Tooltip:
             win.attributes("-topmost", True)
         except Exception:
             pass
-        card = tk.Frame(win, bg=Theme.CARD, highlightthickness=1,
-                        highlightbackground=Theme.BORDER, bd=0)
-        card.pack()
-        tk.Label(card, text=self.text, bg=Theme.CARD, fg=Theme.MUTED,
-                 font=_font(10), justify="left", wraplength=self.wrap,
-                 padx=11, pady=8).pack()
+
+        # 圆角靠系统裁窗口轮廓做（SetWindowRgn + CreateRoundRectRgn）。
+        # 走 -transparentcolor 那条路会在圆角的抗锯齿像素上留一圈洋红色毛边：
+        # 那个属性只认"完全相等"的颜色，混出来的过渡色一律不透明。
+        #
+        # 文字直接画在 canvas 上，不用 Label 套 create_window：那个窗口项
+        # 会被 canvas 自己的背景图压在下面，看上去就是一个空盒子。
+        radius = 10
+        pad_x, pad_y = 13, 10
+        wrap = self.wrap
+
+        import tkinter.font as tkfont
+        measure = tkfont.Font(family=_ui_font_family or "TkDefaultFont", size=10)
+        lines = []
+        for para in str(self.text).split("\n"):
+            if not para.strip():
+                lines.append("")
+                continue
+            current = ""
+            for char in para:
+                if measure.measure(current + char) <= wrap:
+                    current += char
+                else:
+                    lines.append(current)
+                    current = char
+            if current:
+                lines.append(current)
+        text = "\n".join(lines)
+        w = max([measure.measure(line) for line in lines] + [60]) + pad_x * 2
+        h = measure.metrics("linespace") * max(1, len(lines)) + pad_y * 2
+
+        canvas = tk.Canvas(win, width=w, height=h, bg=Theme.CARD,
+                           highlightthickness=0, bd=0)
+        canvas.pack()
+        # 描边比卡片描边再深一点：提示板底下往往就是白卡片，太淡会看不出边界
+        edge = _mix(Theme.BORDER, Theme.TEXT, 0.16)
+        photo = _rounded_photo(w, h, radius, Theme.CARD, Theme.CARD, border=edge)
+        if photo is not None:
+            canvas.create_image(0, 0, image=photo, anchor="nw")
+            canvas.tip_photo = photo
+        canvas.create_text(pad_x, pad_y, text=text, anchor="nw",
+                           fill=Theme.MUTED, font=_font(10), justify="left")
+        _round_window(win, w, h, radius)
         # 无边框窗口的尺寸必须一起写进 geometry：只给 "+x+y" 时 Tk 会保住上一次
         # 的尺寸（刚创建时是 1×1），文字就会被裁掉一截
         win.update_idletasks()
-        w = win.winfo_reqwidth()
-        h = win.winfo_reqheight()
         # 默认贴在图标右侧，右边放不下就翻到左边，比居中更不容易压住正文
         x = self.widget.winfo_rootx() + self.widget.winfo_width() + 8
         y = self.widget.winfo_rooty() - 6
