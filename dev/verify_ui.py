@@ -5,6 +5,7 @@
 用法：python3 dev/verify_ui.py
 """
 import sys
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -41,9 +42,17 @@ win = ftsearch.SearchWindow(root)
 root.update()
 
 
-def settle():
-    for _ in range(4):
+def settle(rounds=80):
+    """跑到界面就绪为止。
+
+    换主题是分帧重建（after(1) 一串），update() 一次只推一帧，
+    得给它时间片，不能盲数次数。
+    """
+    for _ in range(rounds):
         root.update()
+        if win._ready:
+            return
+        time.sleep(0.005)
 
 
 # ---- 外壳 ----
@@ -64,8 +73,7 @@ check("导航高亮跟随",
 
 win.show_page("settings")
 settle()
-check("设置页有风格切换",
-      win.seg_style is not None and win.seg_style.winfo_exists())
+check("设置页不再有风格切换", not hasattr(win, "seg_style"))
 win.show_page("search")
 settle()
 
@@ -100,18 +108,17 @@ check("切页后导航高亮正确", win.nav_items["theme"].active)
 win.show_page("search")
 settle()
 
-# ---- 紧凑风格 ----
-win._apply_theme(style="compact")
+# ---- 换主题是分帧重建，不能卡住事件循环 ----
+win._apply_theme(mode="dark")
+check("换主题当下还没重建完", not win._ready)
 settle()
-check("紧凑风格生效", ftsearch.Theme.STYLE == "compact")
-check("紧凑风格圆角变小", ftsearch.Theme.RADIUS_CARD == 4,
-      ftsearch.Theme.RADIUS_CARD)
-check("紧凑风格有斑马纹", ftsearch.Theme.USE_ZEBRA)
-check("紧凑风格下结果仍在", len(win.results) > 0)
-win._apply_theme(style="mac", mode="light")
+check("分帧结束界面就绪", win._ready and len(win.pages) == 3)
+check("深色生效且圆角不变",
+      ftsearch.Theme.MODE == "dark" and ftsearch.Theme.RADIUS_CARD == 18)
+check("换主题后结果仍在", len(win.results) > 0)
+win._apply_theme(mode="light")
 settle()
-check("回到标准风格",
-      ftsearch.Theme.STYLE == "mac" and ftsearch.Theme.RADIUS_CARD == 18)
+check("回到浅色", ftsearch.Theme.MODE == "light")
 
 # ---- 忙碌态 ----
 win._set_busy(True)

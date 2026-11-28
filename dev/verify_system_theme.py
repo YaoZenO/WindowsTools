@@ -72,7 +72,7 @@ check("窗口明暗开关只在侧边栏", win.seg_mode is not None)
 
 # 点深色片：系统变深，窗口跟着变深
 win.tiles["dark"].command("dark")
-ok = pump(lambda: ftsearch.Theme.MODE == "dark")
+ok = pump(lambda: ftsearch.Theme.MODE == "dark" and win._ready)
 check("系统被写成深色", state["dark"] is True)
 check("窗口明暗跟随系统", ftsearch.Theme.MODE == "dark", ftsearch.Theme.MODE)
 check("设置已持久化", ftsearch._load_settings().get("mode") == "dark",
@@ -82,7 +82,7 @@ check("深色片变成选中态",
 
 # 再点浅色片：回到浅色
 win.tiles["light"].command("light")
-pump(lambda: ftsearch.Theme.MODE == "light")
+pump(lambda: ftsearch.Theme.MODE == "light" and win._ready)
 check("再点回浅色", state["dark"] is False and ftsearch.Theme.MODE == "light")
 
 # 索引中不允许切换
@@ -108,7 +108,7 @@ root.update()
 check("平台不支持时不出预览片", not win.tiles)
 check("不支持时给出说明", u"没有全局深浅色" in win.theme_hint.cget("text"),
       win.theme_hint.cget("text"))
-check("其余控件照常", win.seg_mode is not None and win.seg_style is not None)
+check("其余控件照常", win.seg_mode is not None)
 win.on_close()
 
 print("\n通过 %d 项，失败 %d 项" % (len(OK), len(FAIL)))
