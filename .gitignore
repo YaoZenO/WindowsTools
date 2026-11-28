@@ -19,6 +19,7 @@ _shots/
 _shots_test/
 dist/
 build/
+release/
 *.xwd
 *.log
 
