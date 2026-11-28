@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
-"""对比几种圆角曲线，用来挑选曲率指数。
+"""把真实圆角贴图放大输出，用来肉眼验收「弧线转直线」有没有断裂。
 
     python dev/test_corners.py          # 输出 _shots_test/corners.png
 
-用 ftsearch 里真正的 _corner_offsets 画，所以看到的就是界面里的形状。
+直接调用 ftsearch._rounded_photo，所以看到的像素就是界面里的像素。
+左边是深色块、右边是深色描边的浅色块，两种都要看：只有描边时最容易看出
+角上有没有台阶或断口。
 """
 import struct
 import sys
@@ -11,56 +13,51 @@ import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "file-search"))
-from ftsearch import _corner_offsets  # noqa: E402
 
 RADIUS = 18
-SCALE = 4
-CARD_W, CARD_H = 110, 64
-BG = (255, 255, 255)
-FG = (34, 36, 40)
-
-VARIANTS = (
-    ("n=2.0 正圆", 2.0),
-    ("n=2.2", 2.2),
-    ("n=2.6", 2.6),
-    ("n=3.2", 3.2),
-    ("n=4.0", 4.0),
-)
+SCALE = 6
+CARD_W, CARD_H = 72, 72
+BG = "#FFFFFF"
+SOLID = "#22242A"
+LIGHT = "#F2F2F5"
+EDGE = "#8A8A93"
 
 
-def render(w, h, radius, n):
-    offs = _corner_offsets(radius, n)
-    tile = [[BG] * w for _ in range(h)]
+def read_photo(photo, w, h):
+    rows = []
     for y in range(h):
-        if y < len(offs):
-            edge = offs[y]
-        elif y >= h - len(offs):
-            edge = offs[h - 1 - y]
-        else:
-            edge = 0.0
+        row = []
         for x in range(w):
-            if x < edge:
-                cover = 1.0 - (edge - x)
-            elif x > w - edge:
-                cover = 1.0 - (x - (w - edge))
-            else:
-                cover = 1.0
-            cover = max(0.0, min(1.0, cover))
-            tile[y][x] = tuple(int(BG[i] + (FG[i] - BG[i]) * cover)
-                               for i in range(3))
-    return tile
+            rgb = photo.get(x, y)
+            if isinstance(rgb, str):
+                rgb = tuple(int(part) for part in rgb.split())
+            row.append(tuple(int(v) for v in rgb))
+        rows.append(row)
+    return rows
 
 
 def main():
-    gap = 14
-    width = (CARD_W + gap) * len(VARIANTS) + gap
+    import ftsearch
+
+    root = ftsearch.tk.Tk()
+    root.withdraw()
+    samples = []
+    for label, fill, border in (
+        ("solid", SOLID, None),
+        ("outline", LIGHT, EDGE),
+    ):
+        photo = ftsearch._rounded_photo(CARD_W, CARD_H, RADIUS, fill, BG,
+                                        border=border, border_w=1)
+        samples.append((label, read_photo(photo, CARD_W, CARD_H)))
+
+    gap = 12
+    width = (CARD_W + gap) * len(samples) + gap
     height = CARD_H + 2 * gap
-    img = [[BG] * width for _ in range(height)]
-    for index, (_, n) in enumerate(VARIANTS):
+    img = [[(255, 255, 255)] * width for _ in range(height)]
+    for index, (_, rows) in enumerate(samples):
         ox = gap + index * (CARD_W + gap)
-        tile = render(CARD_W, CARD_H, RADIUS, n)
         for y in range(CARD_H):
-            img[gap + y][ox:ox + CARD_W] = tile[y]
+            img[gap + y][ox:ox + CARD_W] = rows[y]
 
     big_w, big_h = width * SCALE, height * SCALE
     raw = bytearray()
@@ -80,9 +77,8 @@ def main():
     out.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) +
                     chunk(b"IDAT", zlib.compress(bytes(raw), 6)) +
                     chunk(b"IEND", b""))
+    root.destroy()
     print("wrote", out, big_w, big_h)
-    for label, _ in VARIANTS:
-        print(label)
 
 
 if __name__ == "__main__":

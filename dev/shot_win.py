@@ -18,10 +18,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "file-search"))
 import ftsearch  # noqa: E402
 
-try:
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)
-except Exception:
-    pass
+ftsearch.enable_dpi_awareness()
 
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32

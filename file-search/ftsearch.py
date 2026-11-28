@@ -806,7 +806,7 @@ def _plain_snippet(body, query, radius=36):
     return "".join(pieces)
 
 
-def _gui_snippet(text, limit=26):
+def _gui_snippet(text, limit=20):
     """界面用的摘要：把 [[关键词]] 换成【关键词】，并压成一行。
 
     Treeview 不支持富文本，只能靠符号把命中词标出来。命令行保留 [[ ]]
@@ -932,12 +932,23 @@ def selftest():
 # macOS 上直接落到苹方；都没有时退回微软雅黑（Win7 只有这个），Linux 退回
 # 思源黑体 / 文泉驿。任何一个都不存在时用 Tk 默认字体，至少不会变豆腐块。
 FONT_CANDIDATES = (
+    "Microsoft YaHei UI", "Microsoft YaHei",
     "MiSans", "HarmonyOS Sans SC", "OPPOSans", "Alibaba PuHuiTi 3.0",
     "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC",
     "Source Han Sans SC", "Source Han Sans CN",
-    "Microsoft YaHei UI", "Microsoft YaHei",
     "Sarasa Gothic SC", "WenQuanYi Micro Hei", "WenQuanYi Zen Hei",
     "DejaVu Sans",
+)
+# 候选链按平台排：Windows 上小字号中文只有雅黑带 hinting，笔画才不会糊成一团；
+# macOS / Linux 上换成系统自带的黑体，MiSans 这类放在后面兜底。
+FONT_CANDIDATES_MACOS = (
+    "PingFang SC", "Hiragino Sans GB", "MiSans", "Noto Sans SC",
+    "Source Han Sans SC", "Microsoft YaHei UI", "DejaVu Sans",
+)
+FONT_CANDIDATES_LINUX = (
+    "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC",
+    "Source Han Sans CN", "WenQuanYi Micro Hei", "WenQuanYi Zen Hei",
+    "MiSans", "DejaVu Sans",
 )
 _ui_font_family = None
 
@@ -954,7 +965,13 @@ def resolve_ui_font(root):
         available = set(tkfont.families(root))
     except Exception:
         available = set()
-    for name in FONT_CANDIDATES:
+    if IS_MACOS:
+        candidates = FONT_CANDIDATES_MACOS
+    elif IS_WINDOWS:
+        candidates = FONT_CANDIDATES
+    else:
+        candidates = FONT_CANDIDATES_LINUX
+    for name in candidates:
         if name in available:
             _ui_font_family = name
             break
@@ -1065,13 +1082,15 @@ class Theme:
 
     PALETTES = {
         ("mac", "light"): {
-            "BG": "#F5F5F7", "SIDEBAR": "#EBEBEF", "CARD": "#FFFFFF",
-            "BORDER": "#E4E4E9", "HAIRLINE": "#DCDCE2",
-            "TEXT": "#1D1D1F", "MUTED": "#6E6E73", "FAINT": "#9A9AA1",
+            # 侧栏与内容同色，只靠 1px 线和留白分区；系统标题栏也染成这个色，
+            # 整个窗口从上到下是一整块，不会出现「白条 + 灰面」的拼接感
+            "BG": "#F5F5F7", "SIDEBAR": "#F5F5F7", "CARD": "#FFFFFF",
+            "BORDER": "#E1E1E7", "HAIRLINE": "#D9D9E0",
+            "TEXT": "#1D1D1F", "MUTED": "#5C5C63", "FAINT": "#8C8C94",
             "ACCENT": "#007AFF", "ACCENT_HOVER": "#2B8DFF",
             "ACCENT_PRESS": "#0063CC", "ACCENT_OFF": "#B7D5F8",
             "ACCENT_SOFT": "#E3EEFD", "ON_ACCENT": "#FFFFFF",
-            "NAV_ON": "#DCDCE3", "NAV_HOVER": "#E2E2E8",
+            "NAV_ON": "#ECECF1", "NAV_HOVER": "#F3F3F6",
             "BTN": "#FFFFFF", "BTN_HOVER": "#F6F6F8", "BTN_PRESS": "#EDEDF1",
             "FIELD": "#FFFFFF", "FIELD_BORDER": "#D8D8DE",
             "SEG_BG": "#E3E3E9", "SEG_ON": "#FFFFFF",
@@ -1084,7 +1103,7 @@ class Theme:
             "TILE_BG": "#F0F0F4",
         },
         ("mac", "dark"): {
-            "BG": "#1B1B1D", "SIDEBAR": "#212124", "CARD": "#2B2B2E",
+            "BG": "#1B1B1D", "SIDEBAR": "#1B1B1D", "CARD": "#2B2B2E",
             "BORDER": "#3B3B41", "HAIRLINE": "#37373D",
             "TEXT": "#F5F5F7", "MUTED": "#A0A0A7", "FAINT": "#7A7A82",
             "ACCENT": "#0A84FF", "ACCENT_HOVER": "#3D9BFF",
@@ -1201,7 +1220,7 @@ def _mix(color_a, color_b, weight_a):
 
 
 def _corner_offsets(radius, n):
-    """连续曲率圆角的每行缩进。
+    """连续曲率圆角的每行缩进（只用于参考曲线形状，绘制走 _corner_coverage）。
 
     角的中心在 (radius, radius)，边界满足
         ((r-dx)/r)^n + ((r-dy)/r)^n = 1
@@ -1225,6 +1244,57 @@ def _corner_offsets(radius, n):
         u = (1.0 - inner ** power) ** (1.0 / power)
         offsets.append(radius * (1.0 - u))
     return offsets
+
+
+_COVER_CACHE = {}
+
+
+def _corner_coverage(radius, n, inset=0.0, samples=4):
+    """左上角 radius×radius 区域内每个像素的覆盖率（0~1），4×4 降采样得到。
+
+    只按行算「这一行从第几个像素开始实心」会在弧线转直线的地方留下一整行台阶
+    （曲线顶部几乎是水平的，一行能横跨好几个像素），看上去就是弧线和直线断成
+    两截。改成逐像素算面积覆盖率，角上每一行的明暗都是渐变的，接直边时自然融合。
+
+    inset>0 表示整体向内缩进 inset 之后的内轮廓（描边内侧那条），用来把描边
+    和填充拆开。
+    """
+    key = (radius, n, inset, samples)
+    cached = _COVER_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    power = float(n or 2.0)
+    outer = float(max(1, radius))
+    denom = max(1e-6, outer - float(inset))
+    step = 1.0 / samples
+    total = float(samples * samples)
+    matrix = []
+    for y in range(radius):
+        row = []
+        for x in range(radius):
+            hits = 0
+            for sy in range(samples):
+                py = y + (sy + 0.5) * step
+                b = (outer - py) / denom
+                if b < 0.0:
+                    b = 0.0
+                b_pow = b ** power
+                if b_pow > 1.0:
+                    continue
+                for sx in range(samples):
+                    px = x + (sx + 0.5) * step
+                    a = (outer - px) / denom
+                    if a < 0.0:
+                        a = 0.0
+                    if a ** power + b_pow <= 1.0:
+                        hits += 1
+            row.append(hits / total)
+        matrix.append(row)
+    if len(_COVER_CACHE) > 200:
+        _COVER_CACHE.clear()
+    _COVER_CACHE[key] = matrix
+    return matrix
 
 
 # 生成好的贴图按尺寸缓存，窗口拖动缩放时不至于每次都重算
@@ -1272,46 +1342,59 @@ def _rounded_photo(width, height, radius, fill, under, n=None, border=None,
             image.put(border, to=(width - border_w, 0, width, height))
     else:
         image.put(under, to=(0, 0, width, height))
-        offsets = _corner_offsets(r, n)
+        outer_m = _corner_coverage(r, n, 0.0)
+        inner_m = _corner_coverage(r, n, border_w) if border else None
 
-        def paint(y, edge):
-            left = int(edge)
-            frac = edge - left
-            if left + 1 >= width - left:
-                return
-            # 外缘那个像素按覆盖率混底色，剩下从 left+1 起是实心
-            if frac > 0.0:
-                outer = border or fill
-                partial = _mix(outer, under, 1.0 - frac)
-                image.put(partial, to=(left, y))
-                image.put(partial, to=(width - 1 - left, y))
-                start = left + 1
-            else:
-                start = left
-            end = width - start
-            if end <= start:
-                return
-            if border:
-                image.put(border, to=(start, y, min(end, start + border_w), y + 1))
-                image.put(border, to=(max(start, end - border_w), y, end, y + 1))
-                if end - border_w * 2 > start + border_w:
-                    image.put(fill, to=(start + border_w, y, end - border_w, y + 1))
-            else:
-                image.put(fill, to=(start, y, end, y + 1))
+        def corner_colors(row):
+            """一行角部像素的颜色，左角正序、右角由调用方镜像。"""
+            out = []
+            for x in range(r):
+                cover = outer_m[row][x]
+                if cover <= 0.0:
+                    out.append(under)
+                    continue
+                if inner_m is None:
+                    out.append(_mix(fill, under, cover))
+                    continue
+                inner = inner_m[row][x]
+                base = _mix(fill, under, inner)
+                out.append(_mix(border, base, cover - inner))
+            return out
 
-        for index in range(r):
-            for y in (index, height - 1 - index):
-                paint(y, offsets[index])
-        if height - 2 * r > 0:
-            if border:
-                # 上下的直边是横着的一整条，不能靠逐行刷左右两个像素补出来
-                image.put(border, to=(r, 0, width - r, border_w))
-                image.put(border, to=(r, height - border_w, width - r, height))
-                image.put(border, to=(0, r, border_w, height - r))
-                image.put(border, to=(width - border_w, r, width, height - r))
-                image.put(fill, to=(border_w, r, width - border_w, height - r))
+        body_fill = fill
+        for y in range(height):
+            if y < r:
+                row = y
+            elif y >= height - r:
+                row = height - 1 - y
             else:
-                image.put(fill, to=(0, r, width, height - r))
+                row = None
+
+            if row is None:
+                # 直边段：左右各 border_w 的竖条 + 中间填充
+                if border:
+                    image.put(border, to=(0, y, border_w, y + 1))
+                    image.put(border, to=(width - border_w, y, width, y + 1))
+                image.put(body_fill,
+                          to=(border_w if border else 0, y,
+                              width - border_w if border else width, y + 1))
+                continue
+
+            if 0 <= row < r:
+                left = corner_colors(row)
+                image.put("{" + " ".join(left) + "}", to=(0, y))
+                image.put("{" + " ".join(reversed(left)) + "}", to=(width - r, y))
+                mid_start = r
+                mid_end = width - r
+            else:
+                mid_start, mid_end = 0, width
+
+            if mid_end <= mid_start:
+                continue
+            # 角与角之间的中段：贴着上下边缘的那几行是描边
+            edge_row = border and (y < border_w or y >= height - border_w)
+            image.put(border if edge_row else body_fill,
+                      to=(mid_start, y, mid_end, y + 1))
 
     if len(_PHOTO_CACHE) > 260:
         _PHOTO_CACHE.clear()
@@ -1765,6 +1848,98 @@ def _draw_icon(canvas, name, x, y, size, color, width=1.5, bg=None):
             px = x + size * frac
             canvas.create_oval(px - 1.9, ly - 1.9, px + 1.9, ly + 1.9,
                                fill=color, outline=color)
+    elif name == "info":
+        ring = size * 0.44
+        canvas.create_oval(cx - ring, cy - ring, cx + ring, cy + ring,
+                           outline=color, width=width)
+        canvas.create_line(cx, cy - size * 0.17, cx, cy + size * 0.05,
+                           fill=color, width=width, capstyle="round")
+        dot = max(1.0, width * 0.55)
+        canvas.create_oval(cx - dot, cy + size * 0.14 - dot,
+                           cx + dot, cy + size * 0.14 + dot,
+                           fill=color, outline=color)
+
+
+class Tooltip:
+    """鼠标停一会儿弹出的说明。
+
+    Tk 没有原生 tooltip，只能自己开一个无边框窗口。窗口挂在被说明的控件上，
+    控件销毁时一起收掉，主题切换重建控件前也会统一清一遍。
+    """
+
+    def __init__(self, widget, text, delay=350, wrap=300):
+        self.widget = widget
+        self.text = text
+        self.delay = delay
+        self.wrap = wrap
+        self.job = None
+        self.win = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self.hide, add="+")
+        widget.bind("<ButtonPress>", self.hide, add="+")
+        widget.bind("<Destroy>", self.hide, add="+")
+
+    def _cancel(self):
+        if self.job is not None:
+            try:
+                self.widget.after_cancel(self.job)
+            except Exception:
+                pass
+            self.job = None
+
+    def _schedule(self, event=None):
+        self._cancel()
+        try:
+            self.job = self.widget.after(self.delay, self.show)
+        except Exception:
+            self.job = None
+
+    def show(self):
+        self._cancel()
+        if self.win is not None:
+            return
+        try:
+            win = tk.Toplevel(self.widget)
+        except Exception:
+            return
+        win.wm_overrideredirect(True)
+        try:
+            win.attributes("-topmost", True)
+        except Exception:
+            pass
+        card = tk.Frame(win, bg=Theme.CARD, highlightthickness=1,
+                        highlightbackground=Theme.BORDER, bd=0)
+        card.pack()
+        tk.Label(card, text=self.text, bg=Theme.CARD, fg=Theme.MUTED,
+                 font=_font(10), justify="left", wraplength=self.wrap,
+                 padx=11, pady=8).pack()
+        # 无边框窗口的尺寸必须一起写进 geometry：只给 "+x+y" 时 Tk 会保住上一次
+        # 的尺寸（刚创建时是 1×1），文字就会被裁掉一截
+        win.update_idletasks()
+        w = win.winfo_reqwidth()
+        h = win.winfo_reqheight()
+        # 默认贴在图标右侧，右边放不下就翻到左边，比居中更不容易压住正文
+        x = self.widget.winfo_rootx() + self.widget.winfo_width() + 8
+        y = self.widget.winfo_rooty() - 6
+        try:
+            sw = win.winfo_screenwidth()
+            sh = win.winfo_screenheight()
+        except Exception:
+            sw, sh = 1920, 1080
+        if x + w > sw - 8:
+            x = self.widget.winfo_rootx() - w - 8
+        y = max(8, min(y, sh - h - 8))
+        win.wm_geometry("%dx%d+%d+%d" % (w, h, max(8, x), y))
+        self.win = win
+
+    def hide(self, event=None):
+        self._cancel()
+        if self.win is not None:
+            try:
+                self.win.destroy()
+            except Exception:
+                pass
+            self.win = None
 
 
 class NavItem(_BASE_CANVAS):
@@ -1974,14 +2149,35 @@ class AppearanceTile(_BASE_CANVAS):
 
 
 def set_titlebar_dark(root, dark):
-    """让 Windows 标题栏跟随深浅色。
+    """让 Windows 标题栏跟随深浅色，并尽量和界面底色刷成同一个色。
 
     属性 20 是 Win10 20H1 之后的 DWMWA_USE_IMMERSIVE_DARK_MODE，更老的系统
     要用 19。必须等窗口真正映射后再设：Tk 刚创建时取不到外层句柄，
     对内部窗口设这个属性只会拿到 E_INVALIDARG。Win7 上两个属性都不认，静默跳过。
+
+    Win11（22000+）另外支持 35/36 直接指定标题栏与标题文字颜色，染成和界面
+    一样的底色后，系统标题栏与下面的工具区就连成一片了；老系统设不进去，
+    保持系统默认色，只是不额外变好看而已。
     """
     if not IS_WINDOWS:
         return
+
+    def set_int(hwnd, attr, value):
+        try:
+            data = ctypes.c_int(value)
+            return ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                hwnd, attr, ctypes.byref(data), ctypes.sizeof(data)) == 0
+        except Exception:
+            return False
+
+    def colorref(hex_color):
+        text = (hex_color or "").lstrip("#")
+        if len(text) != 6:
+            return None
+        r = int(text[0:2], 16)
+        g = int(text[2:4], 16)
+        b = int(text[4:6], 16)
+        return (b << 16) | (g << 8) | r
 
     def apply():
         try:
@@ -1994,6 +2190,14 @@ def set_titlebar_dark(root, dark):
                     hwnd, attr, ctypes.byref(value), ctypes.sizeof(value))
                 if result == 0:
                     break
+
+            caption = colorref(getattr(Theme, "BG", None))
+            if caption is not None:
+                set_int(hwnd, 35, caption)          # DWMWA_CAPTION_COLOR
+                set_int(hwnd, 34, caption)          # DWMWA_BORDER_COLOR
+                text = colorref(getattr(Theme, "TEXT", None))
+                if text is not None:
+                    set_int(hwnd, 36, text)         # DWMWA_TEXT_COLOR
         except Exception:
             pass
 
@@ -2003,7 +2207,7 @@ def set_titlebar_dark(root, dark):
         pass
 
 
-ICON_TAG = "v22"
+ICON_TAG = "v23"
 
 
 def _icon_gradient(t):
@@ -2014,42 +2218,47 @@ def _icon_gradient(t):
 
 
 def _icon_rgba(size):
-    """画一枚图标：连续曲率方底 + 蓝色渐变 + 白色放大镜，镜片里三行字。
+    """画一枚图标：连续曲率方底 + 蓝色渐变 + 白色放大镜。
 
     逐像素算覆盖率（形状边缘、圆环内外、手柄两端），不依赖 Pillow，
     Win7 自带的老 Tk 也能跑。
+
+    圆角的 x 位置走界面同一套公式 x = r - r*(1-(dy/r)^n)^(1/n)；
+    写成 r*(1-(dy/r)^n)^(1/n) 会把四个角挖成向内凹的弧形。
     """
-    n = 4.0
-    radius = size * 0.26
-    offsets = []
-    steps = 240
-    for index in range(steps):
-        v = (index + 0.5) / steps
-        offsets.append(radius * (1.0 - v ** n) ** (1.0 / n))
+    n = 2.2
+    radius = size * 0.235
+    r_int = max(1, int(round(radius)))
+    cover_m = _corner_coverage(r_int, n, samples=3)
+    radius = float(r_int)
 
     # 镜片与手柄的几何，按 256 的画布比例缩放
     k = size / 256.0
-    cx, cy, outer, ring = 105 * k, 101 * k, 53 * k, 22 * k
+    # 镜环加粗、手柄收短，重心落在 128,128 附近；手柄太细长在 16px 上会糊成一根线
+    cx, cy, outer, ring = 106 * k, 102 * k, 57 * k, 25 * k
     inner = outer - ring
-    hx1, hy1, hx2, hy2 = 140 * k, 142 * k, 188 * k, 190 * k
-    handle_w = 24 * k
+    hx1, hy1, hx2, hy2 = 143 * k, 139 * k, 183 * k, 179 * k
+    handle_w = 27 * k
 
     out = bytearray(size * size * 4)
     for y in range(size):
-        # 这一行在形状内从哪开始、到哪结束
-        if y < radius:
-            edge = offsets[min(steps - 1, int(y / radius * steps))]
-        elif y >= size - radius:
-            edge = offsets[min(steps - 1, int((size - 1 - y) / radius * steps))]
+        # 角部区域的覆盖率查表（左上角），上下镜像
+        if y < r_int:
+            row_cover = cover_m[y]
+        elif y >= size - r_int:
+            row_cover = cover_m[size - 1 - y]
         else:
-            edge = 0.0
+            row_cover = None
         r, g, b = _icon_gradient(y / float(max(1, size - 1)))
         row = y * size * 4
         for x in range(size):
-            if x < edge:
-                cover = 1.0 - (edge - x)
-            elif x > size - edge:
-                cover = 1.0 - (x - (size - edge))
+            if row_cover is not None:
+                if x < r_int:
+                    cover = row_cover[x]
+                elif x >= size - r_int:
+                    cover = row_cover[size - 1 - x]
+                else:
+                    cover = 1.0
             else:
                 cover = 1.0
             if cover <= 0.0:
@@ -2137,7 +2346,12 @@ def _png_bytes(size, rgba):
 
 
 def _dib_bytes(size, rgba):
-    """ICO 里的位图帧：BITMAPINFOHEADER + 自下而上的 BGRA + 全零 AND 掩码。"""
+    """ICO 里的位图帧：BITMAPINFOHEADER + 自下而上的像素 + 全零 AND 掩码。
+
+    通道顺序按 RGBA 写，这是在本机（Tk 8.6 + Win11）实测出来的：
+    按传统文档写成 BGRA 时，窗口图标会显示成橙色（红蓝对调）。
+    Tk 的 iconphoto 在 Windows 上也有同样的问题，所以那边干脆不用它。
+    """
     header = struct.pack("<IiiHHIIiiII", 40, size, size * 2, 1, 32, 0,
                          size * size * 4, 0, 0, 0, 0)
     body = bytearray(size * size * 4)
@@ -2147,9 +2361,9 @@ def _dib_bytes(size, rgba):
         for x in range(size):
             s = src + x * 4
             d = dst + x * 4
-            body[d] = rgba[s + 2]
+            body[d] = rgba[s]
             body[d + 1] = rgba[s + 1]
-            body[d + 2] = rgba[s]
+            body[d + 2] = rgba[s + 2]
             body[d + 3] = rgba[s + 3]
     mask_row = ((size + 31) // 32) * 4
     return header + bytes(body) + b"\x00" * (mask_row * size)
@@ -2349,7 +2563,7 @@ def _setup_style():
     style.configure("TButton", background=Theme.BTN, foreground=Theme.TEXT,
                     bordercolor=Theme.BORDER, lightcolor=Theme.BTN,
                     darkcolor=Theme.BTN, relief="flat", padding=(10, 6),
-                    font=_font(9))
+                    font=_font(10))
     style.map("TButton",
               background=[("disabled", Theme.BTN), ("pressed", Theme.BTN_PRESS),
                           ("active", Theme.BTN_HOVER)],
@@ -2364,7 +2578,7 @@ def _setup_style():
               foreground=[("selected", Theme.SELECT_FG)])
     style.configure("Treeview.Heading", background=Theme.HEADING,
                     foreground=Theme.MUTED, relief="flat", borderwidth=0,
-                    padding=(6, 10), font=_font(9), lightcolor=Theme.HEADING,
+                    padding=(6, 10), font=_font(10), lightcolor=Theme.HEADING,
                     darkcolor=Theme.HEADING, bordercolor=Theme.HEADING)
     style.map("Treeview.Heading", background=[("active", Theme.HEADING)])
 
@@ -2462,20 +2676,22 @@ class SearchWindow:
         Theme.apply(style, mode)
         _setup_style()
         root.configure(bg=Theme.BG)
-        self._icon = build_app_icon()
-        if self._icon is not None:
-            try:
-                root.iconphoto(True, self._icon)
-            except Exception:
-                pass
+        # Windows 上只走 ICO：Tk 的 iconphoto 会把红蓝调换（蓝底变橙底），
+        # 而 ICO 是直接交给系统的 WM_SETICON，颜色正常
         if IS_WINDOWS:
-            # 任务栏与 Alt+Tab 只认 .ico；iconphoto 那个是窗口左上角的小图
             try:
                 _, ico_path = _ensure_icon_files()
                 if ico_path is not None:
                     root.iconbitmap(default=str(ico_path))
             except Exception:
                 pass
+        else:
+            self._icon = build_app_icon()
+            if self._icon is not None:
+                try:
+                    root.iconphoto(True, self._icon)
+                except Exception:
+                    pass
         set_titlebar_dark(root, Theme.MODE == "dark")
 
         self._build_all()
@@ -2504,9 +2720,14 @@ class SearchWindow:
 
         self._build_sidebar()
 
+        # 侧栏与内容之间一条 1px 细线：同色背景上不画线会分不清边界，
+        # 画粗了又像两个程序拼在一起，1px 刚好
+        divider = tk.Frame(self.root, bg=Theme.HAIRLINE, width=1)
+        divider.pack(side="left", fill="y")
+
         self.content = tk.Frame(self.root, bg=Theme.BG)
         self.content.pack(side="left", fill="both", expand=True,
-                          padx=(22, 22), pady=20)
+                          padx=(34, 26), pady=(18, 18))
 
         self.pages["search"] = self._build_search_page()
         self.pages["theme"] = self._build_theme_page()
@@ -2532,7 +2753,7 @@ class SearchWindow:
         tk.Label(head, text=u"WindowsTools", bg=Theme.SIDEBAR, fg=Theme.TEXT,
                  font=_font(13, "bold"), anchor="w").pack(fill="x")
         tk.Label(head, text=u"本地工具集", bg=Theme.SIDEBAR, fg=Theme.FAINT,
-                 font=_font(9), anchor="w").pack(fill="x", pady=(3, 0))
+                 font=_font(10), anchor="w").pack(fill="x", pady=(3, 0))
 
         nav = tk.Frame(bar, bg=Theme.SIDEBAR, padx=12)
         nav.pack(side="top", fill="x")
@@ -2625,7 +2846,7 @@ class SearchWindow:
         line = tk.Frame(page, bg=Theme.BG)
         line.pack(fill="x", pady=(10, 0))
         self.status = tk.Label(line, text="", bg=Theme.BG, fg=Theme.MUTED,
-                               font=_font(9), anchor="w")
+                               font=_font(10), anchor="w")
         self.status.pack(side="left")
         self.progress = ttk.Progressbar(line, mode="indeterminate", length=90,
                                         style="Thin.Horizontal.TProgressbar")
@@ -2644,7 +2865,7 @@ class SearchWindow:
         tk.Label(head, text=u"索引文件夹", bg=Theme.CARD, fg=Theme.TEXT,
                  font=_font(11, "bold")).pack(side="left")
         self.folder_count = tk.Label(head, text="", bg=Theme.CARD,
-                                     fg=Theme.FAINT, font=_font(9))
+                                     fg=Theme.FAINT, font=_font(10))
         self.folder_count.pack(side="right")
 
         actions = tk.Frame(side.inner, bg=Theme.CARD)
@@ -2678,7 +2899,7 @@ class SearchWindow:
         self.folder_tree.bind("<Double-1>", lambda event: self.reindex_selected())
 
         self.folder_empty = tk.Label(side.inner, bg=Theme.CARD, fg=Theme.FAINT,
-                                     font=_font(9), justify="center",
+                                     font=_font(10), justify="center",
                                      text=u"还没有索引文件夹\n点下面的“添加文件夹”")
 
         main = tk.Frame(body, bg=Theme.BG)
@@ -2696,7 +2917,7 @@ class SearchWindow:
                                 fg=Theme.TEXT, font=_font(11, "bold"), anchor="w")
         self.pv_name.pack(side="left")
         self.pv_path = tk.Label(head_row, text="", bg=Theme.CARD, fg=Theme.FAINT,
-                                font=_font(9), anchor="e")
+                                font=_font(10), anchor="e")
         self.pv_path.pack(side="right")
 
         pv_box = RoundPanel(pv.inner, radius=Theme.RADIUS_INNER,
@@ -2713,7 +2934,7 @@ class SearchWindow:
         tk.Label(rhead, text=u"搜索结果", bg=Theme.CARD, fg=Theme.TEXT,
                  font=_font(11, "bold")).pack(side="left")
         self.result_count = tk.Label(rhead, text="", bg=Theme.CARD,
-                                     fg=Theme.FAINT, font=_font(9))
+                                     fg=Theme.FAINT, font=_font(10))
         self.result_count.pack(side="right")
 
         table = tk.Frame(card.inner, bg=Theme.CARD)
@@ -2845,13 +3066,21 @@ class SearchWindow:
         db_head.pack(fill="x")
         tk.Label(db_head, text=u"索引库", bg=Theme.CARD, fg=Theme.TEXT,
                  font=_font(11, "bold"), anchor="w").pack(side="left")
+        dot = tk.Canvas(db_head, width=16, height=16, bg=Theme.CARD,
+                        highlightthickness=0, bd=0, cursor="hand2")
+        dot.pack(side="left", padx=(6, 0))
+        _draw_icon(dot, "info", 0, 0, 16, Theme.FAINT, 1.3)
+        Tooltip(dot, u"索引库是本机的一个数据库文件，只记录哪些文件夹已经建过索引、"
+                     u"每篇文档的位置和正文片段。\n\n"
+                     u"它不会复制或移动你的原文件，删掉它只是让检索结果变空，"
+                     u"原文件仍在原处。")
         self.db_label = tk.Label(db_head, text="", bg=Theme.CARD, fg=Theme.FAINT,
-                                 font=_font(9), anchor="e")
+                                 font=_font(10), anchor="e")
         self.db_label.pack(side="right")
 
         self.db_path_label = tk.Label(db_card.inner, text=str(DATA_DIR),
                                       bg=Theme.CARD, fg=Theme.MUTED,
-                                      font=_font(9), anchor="w", justify="left",
+                                      font=_font(10), anchor="w", justify="left",
                                       wraplength=620)
         self.db_path_label.pack(fill="x", pady=(6, 12))
 
@@ -2875,7 +3104,7 @@ class SearchWindow:
         tk.Label(about.inner,
                  text=u"支持 txt / md / doc / docx / xls / xlsx / ppt / pptx / pdf / wps / et / dps。"
                       u"索引只存在本机，不上传任何内容。",
-                 bg=Theme.CARD, fg=Theme.FAINT, font=_font(9), anchor="w",
+                 bg=Theme.CARD, fg=Theme.FAINT, font=_font(10), anchor="w",
                  justify="left", wraplength=620).pack(fill="x", pady=(4, 0))
 
         return page
@@ -2915,9 +3144,11 @@ class SearchWindow:
         self.tree.heading("name", text=u"文件名", anchor="w")
         self.tree.heading("folder", text=u"所在文件夹", anchor="w")
         self.tree.heading("snippet", text=u"命中片段", anchor="w")
-        self.tree.column("name", width=210, minwidth=140, anchor="w", stretch=False)
-        self.tree.column("folder", width=160, minwidth=100, anchor="w", stretch=False)
-        self.tree.column("snippet", width=340, minwidth=140, anchor="w", stretch=True)
+        # 三列宽度之和要落在卡片内宽以内（约 560），否则片段列会被窗口边缘切掉，
+        # 右边永远看不到省略号；放不下的部分交给 stretch 吃掉
+        self.tree.column("name", width=180, minwidth=130, anchor="w", stretch=False)
+        self.tree.column("folder", width=112, minwidth=90, anchor="w", stretch=False)
+        self.tree.column("snippet", width=250, minwidth=120, anchor="w", stretch=True)
         self.tree.pack(side="left", fill="both", expand=True)
         scroll = ttk.Scrollbar(table, orient="vertical",
                                style="Slim.Vertical.TScrollbar",
@@ -2934,7 +3165,7 @@ class SearchWindow:
 
     def _make_preview_text(self, parent, bg, height=3):
         text = tk.Text(parent, height=height, wrap="word", bd=0, relief="flat",
-                       bg=bg, fg=Theme.TEXT, font=_font(9),
+                       bg=bg, fg=Theme.TEXT, font=_font(10),
                        padx=2, pady=2, highlightthickness=0, cursor="arrow")
         text.pack(fill="both", expand=True)
         text.tag_configure("hl", background=Theme.HL_BG, foreground=Theme.HL_FG)
@@ -3321,12 +3552,32 @@ class SearchWindow:
         self.root.destroy()
 
 
+def enable_dpi_awareness():
+    """告诉 Windows「这个进程自己会按 DPI 缩放」。
+
+    不声明的话，系统会把整窗按位图放大——125%/150% 缩放下字全部发虚，
+    字号越小越糊。Tk 自己读得到真实 DPI，声明之后会按 1.33~2.0 的 scaling
+    重新排布，字是直接画的，边缘清楚。
+    """
+    if not IS_WINDOWS:
+        return
+    try:
+        # Win8.1+：1 = system aware，跨屏拖动不重排，但不再被位图拉伸
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
 def run_gui():
     if not _TK_OK:
         print(u"缺少 tkinter，无法打开图形界面。")
         print(u"麒麟 / UOS / Ubuntu 请先安装：sudo apt install python3-tk")
         print(u"或者改用命令行：python3 ftsearch.py search 关键词")
         return 1
+    enable_dpi_awareness()
     root = tk.Tk()
     SearchWindow(root)
     root.mainloop()
