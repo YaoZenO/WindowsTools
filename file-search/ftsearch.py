@@ -1418,7 +1418,8 @@ class RoundPanel(_BASE_FRAME):
     """
 
     def __init__(self, master, radius=None, fill=None, under=None, pad=None,
-                 border=None, auto_height=False, shadow=None, **kwargs):
+                 border=None, auto_height=False, shadow=None, pad_x=None,
+                 **kwargs):
         try:
             under = under if under is not None else _under_of(master)
         except Exception:
@@ -1432,6 +1433,10 @@ class RoundPanel(_BASE_FRAME):
         self.fill = fill
         self.under = under
         self.pad = pad
+        # pad_x：内容区左右额外内缩。输入框这种 pad=0 的卡片，内层 Frame 是
+        # 个矩形，会把圆角的四个角整块盖掉——左右各缩进一个半径，
+        # 矩形的角就落在实心区里了
+        self.pad_x = pad if pad_x is None else pad_x
         self.border = border
         self.auto_height = auto_height
         self.shadow = getattr(Theme, "SHADOW_DROP", 0) > 0 if shadow is None else shadow
@@ -1444,7 +1449,7 @@ class RoundPanel(_BASE_FRAME):
             self.canvas.configure(height=1)
         self.canvas.pack(fill="both", expand=True)
         self.inner = tk.Frame(self.canvas, bg=fill)
-        self._window = self.canvas.create_window(pad, pad, anchor="nw",
+        self._window = self.canvas.create_window(self.pad_x, pad, anchor="nw",
                                                  window=self.inner)
         self.canvas.bind("<Configure>", self._on_configure)
         if auto_height:
@@ -1517,7 +1522,7 @@ class RoundPanel(_BASE_FRAME):
             self.canvas.create_image(0, 0, image=image, anchor="nw",
                                      tags="panel")
         self.canvas.tag_lower("panel")
-        inner_width = max(1, width - self.pad * 2)
+        inner_width = max(1, width - self.pad_x * 2)
         if self.auto_height:
             self.canvas.itemconfigure(self._window, width=inner_width)
         else:
@@ -2225,12 +2230,15 @@ class AppearanceTile(_BASE_CANVAS):
         width, height = self._width, self._height
 
         # 外圈：选中时是系统蓝，鼠标悬停时是淡蓝，平时是细描边
+        # 描边粗细固定 2px：选中时变粗会让白卡往里缩 2px，
+        # 两张并排放着就能看出"点一下变小了"
         if self.active:
-            ring, weight = Theme.ACCENT, 2
+            ring = Theme.ACCENT
         elif self.hover:
-            ring, weight = Theme.ACCENT_SOFT, 2
+            ring = Theme.ACCENT_SOFT
         else:
-            ring, weight = Theme.BORDER, 1
+            ring = Theme.BORDER
+        weight = 2
         self._rect(0, 0, width, height - 1, 18, Theme.CARD, self.under,
                    border=ring, border_w=weight)
 
@@ -3001,8 +3009,8 @@ class SearchWindow:
                                   self._switch_mode, height=28, padx=8,
                                   under=Theme.SIDEBAR, icons=self.MODE_ICONS)
         self.seg_mode.pack(anchor="w")
-
-        _hairline(bar).pack(side="bottom", fill="x", padx=18)
+        # 这里原本还压了一条分隔线，可它离滑块太远、又只画到一半，
+        # 看着像一段没画完的框；同色侧栏本身也不需要这条线
 
     def _page_header(self, parent, key, trailing=None):
         title, subtitle = self.PAGE_HEADERS[key]
@@ -3055,6 +3063,7 @@ class SearchWindow:
         field_wrap.pack_propagate(False)
         self.field = RoundPanel(field_wrap, radius=Theme.RADIUS_FIELD,
                                 fill=Theme.FIELD, under=Theme.BG, pad=0,
+                                pad_x=Theme.RADIUS_FIELD,
                                 border=Theme.FIELD_BORDER, shadow=False)
         self.field.pack(fill="both", expand=True)
 
