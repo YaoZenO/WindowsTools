@@ -9,7 +9,7 @@
 | `verify_system_theme.py` | 系统深浅色按钮的回归（容器里没有注册表，用桩代替） |
 | `gui_shot.py` + `shot.sh` | 在容器里渲染并截图（Xvfb + xwd） |
 | `shot_win.py` | 在 Windows 真机上渲染并截图，连标题栏一起抓（BitBlt，DPI 感知） |
-| `test_corners.py` | 把 `_corner_offsets` 画成放大对比图，专治圆角形状调不对 |
+| `test_corners.py` | 直接调 `_rounded_photo` 出放大图，专门看圆角与直线的衔接有没有断口 |
 
 ## 跑法
 

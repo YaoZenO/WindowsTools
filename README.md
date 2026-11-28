@@ -77,15 +77,23 @@ Win7 与 Linux 桌面没有全局深浅色，该页只说明一句，不出缩�
   - xlrd 2.0.1、olefile 0.47、typing_extensions 4.12.2
 - 老格式解析：`.doc` 走 OLE2 piece table，`.ppt` 读 TextCharsAtom / TextBytesAtom，`.xls` 交给 xlrd，`.wps/.et/.dps` 按 OLE2 内部流名路由。
 - 界面是 tkinter + ttk（固定 `clam` 主题保证 Windows / Linux / macOS 观感一致）。外壳是「侧边栏导航 + 内容区」，一个工具一页，加工具只需在 `SearchWindow.PAGES` 登记一项并写一个 `_build_xxx_page`。
-- 圆角全部自绘：逐行算边缘覆盖率做抗锯齿的 Canvas 贴图，卡片 18、输入框 13、按钮与导航 10、内嵌区块 12，同一把尺子，嵌套时内层比外层小。
+- 窗口是一整块：侧栏与内容同色，中间只用一条 1px 细线分区；Win11 上还会通过 DWM 把系统标题栏染成同一个底色
+  （`DWMWA_CAPTION_COLOR` 35 / `DWMWA_TEXT_COLOR` 36），标题栏和下面的工具区不会切成两截。
+  Win10 及更早不认这两个属性，退回系统默认色，其余不受影响。
+- 圆角全部自绘：逐像素算面积覆盖率（4×4 降采样）的 Canvas 贴图，卡片 18、输入框 13、按钮与导航 10、内嵌区块 12，同一把尺子，嵌套时内层比外层小。
 - 圆角不是「圆弧 + 直线」拼接，而是超椭圆 `((r-dx)/r)^n + ((r-dy)/r)^n = 1`（`n≈2.6`）：曲率从角上平滑衰减到 0，弧线是渐渐变成直线的，没有接点。
   注意 dx 是「从直边往里缩」的量，必须写成 `r - r*(1-((r-dy)/r)^n)^(1/n)`；写成 `r*(1-(dy/r)^n)^(1/n)` 得到的是以角点为圆心的凹曲线，角会往里塌。
-- 字体走候选链：MiSans → 鸿蒙黑体 → 苹方 → 思源黑体 / Noto Sans SC → 微软雅黑 → 文泉驿，
+  也不能按行算「这一行从第几像素开始实心」：曲线顶部几乎是水平的，一行能横跨好几个像素，那样弧线转直线的地方会留下一整行台阶，看起来像断成两截。
+- 字体走候选链，按平台排序：Windows 是 微软雅黑 → MiSans → 鸿蒙黑体 → 思源黑体 / Noto Sans SC；
+  macOS 是 苹方 → MiSans → Noto；Linux 是 Noto Sans CJK / 文泉驿。
+  Windows 上把雅黑放第一位是因为小字号中文只有它带 hinting，MiSans 在这类字重下笔画会发灰。
   同时把 Tk 的命名字体（TkDefaultFont 等）一起改掉，否则 Entry / Treeview 会和自绘控件不是同一种字。
 - 卡片高度用 `auto_height` 按内容自适应（Canvas 默认请求尺寸是 378×265，不收敛就会撑出一大块空白）。
 - 图标不用 Unicode 符号（Tk 缺字会变豆腐块），一律 Canvas 画线。
 - 程序图标是运行时生成的：纯 Python 画 RGBA（连续曲率方底 + 渐变 + 放大镜），自带 PNG 与 ICO 编码器（zlib + 手写 BMP 帧），
-  落地在数据目录，Windows 用 `iconbitmap` 挂 `.ico`（任务栏与 Alt+Tab 只认这个），其他平台用 `iconphoto`。
+  落地在数据目录。Windows 只挂 `.ico`（任务栏与 Alt+Tab 只认这个）；其他平台用 `iconphoto`。
+  **Windows 上不要用 `iconphoto`**：Tk 那条路径会把红蓝调换，蓝底图标显示成橙底。ICO 帧的像素顺序也按 RGBA 写
+  （传统文档写的是 BGRA，本机实测那样会偏色），两句都已在代码里注明。
 - 改完界面先跑 `dev/` 下的两个回归脚本（`verify_ui.py`、`verify_system_theme.py`），再截图肉眼确认；工具用法写在 `dev/README.md`。
 
 ## 状态
