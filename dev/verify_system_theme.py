@@ -43,7 +43,8 @@ root.update()
 
 check("三控件齐全", win.seg_style is not None and win.seg_mode is not None
       and win.btn_system is not None)
-check("按钮初始文案=系统浅色", win.btn_system.text == u"系统浅色", win.btn_system.text)
+check("按钮初始文案=切换到深色", win.btn_system.text == u"切换到深色",
+      win.btn_system.text)
 
 # 点一次：系统变深，窗口也跟着变深
 win.btn_system.command()
@@ -54,7 +55,8 @@ for _ in range(40):
     root.update_idletasks()
 check("系统被写成深色", state["dark"] is True)
 check("窗口明暗跟随系统", ftsearch.Theme.MODE == "dark", ftsearch.Theme.MODE)
-check("按钮文案刷新为系统深色", win.btn_system.text == u"系统深色", win.btn_system.text)
+check("按钮文案刷新为切换到浅色", win.btn_system.text == u"切换到浅色",
+      win.btn_system.text)
 check("设置已持久化", ftsearch._load_settings().get("mode") == "dark",
       ftsearch._load_settings())
 
@@ -86,6 +88,8 @@ win = ftsearch.SearchWindow(root)
 root.update()
 check("平台不支持时不显示按钮", win.btn_system is None)
 check("其余控件照常", win.seg_mode is not None and win.seg_style is not None)
+check("不支持时外观页给出说明", u"Windows 10" in win.theme_hint.cget("text"),
+      win.theme_hint.cget("text"))
 root.destroy()
 
 print("\n通过 %d 项，失败 %d 项" % (len(OK), len(FAIL)))
