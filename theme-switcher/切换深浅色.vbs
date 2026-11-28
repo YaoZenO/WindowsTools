@@ -1,5 +1,7 @@
-' 深浅色切换 —— 双击运行，在 Windows 浅色 / 深色之间切换，不弹控制台窗口。
-' 切换逻辑在同目录的 ThemeSwitch.ps1 里；脚本用相对定位，整个文件夹搬到哪都能用。
+' Light / dark switch. Double-click to flip the Windows theme; no console window.
+' The logic lives in ThemeSwitch.ps1 next to this file, so the folder can be moved
+' anywhere. Messages are ASCII on purpose: Windows Script Host reads .vbs as ANSI,
+' so non-ASCII text here would show up garbled.
 Option Explicit
 
 Dim fso, sh, base, engine, cmd
@@ -10,8 +12,8 @@ base = fso.GetParentFolderName(WScript.ScriptFullName)
 engine = fso.BuildPath(base, "ThemeSwitch.ps1")
 
 If Not fso.FileExists(engine) Then
-    MsgBox "找不到切换脚本：" & vbCrLf & engine & vbCrLf & vbCrLf & _
-           "请确认 ThemeSwitch.ps1 与本文件在同一个文件夹。", 16, "深浅色切换"
+    MsgBox "Cannot find the switch script:" & vbCrLf & engine & vbCrLf & vbCrLf & _
+           "Keep ThemeSwitch.ps1 in the same folder as this file.", 16, "Theme Switcher"
     WScript.Quit 1
 End If
 
