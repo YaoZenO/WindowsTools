@@ -1124,6 +1124,7 @@ def _rgb(color):
 
 # 生成好的圆角贴图按尺寸缓存，窗口拖动缩放时不至于每次都重算
 _PHOTO_CACHE = {}
+_PHOTO_OWNER = [None]
 
 
 def _rounded_photo(width, height, radius, fill, under):
@@ -1135,6 +1136,14 @@ def _rounded_photo(width, height, radius, fill, under):
     """
     if not _TK_OK or width < 2 or height < 2:
         return None
+
+    # 贴图属于某一个 Tk 解释器：根窗口换了（测试里会重建）就得整体丢弃，
+    # 否则新窗口引用旧图会抛 image "pyimageN" doesn't exist
+    owner = getattr(tk, "_default_root", None)
+    if _PHOTO_OWNER[0] is not owner:
+        _PHOTO_CACHE.clear()
+        _PHOTO_OWNER[0] = owner
+
     key = (width, height, radius, fill, under)
     cached = _PHOTO_CACHE.get(key)
     if cached is not None:
@@ -1246,6 +1255,12 @@ def _button_colors(kind):
         return {"fill": Theme.CARD, "hover": Theme.BTN,
                 "press": Theme.BTN_PRESS, "fg": Theme.MUTED,
                 "off_fill": Theme.CARD, "off_fg": Theme.FAINT}
+    if kind == "chip":
+        # 描边胶囊：底色与窗口背景同为透明感，靠 1px 圆角描边说明「这是按钮」
+        return {"fill": Theme.BG, "hover": Theme.BTN_HOVER,
+                "press": Theme.BTN_PRESS, "fg": Theme.TEXT,
+                "off_fill": Theme.BG, "off_fg": Theme.FAINT,
+                "border": Theme.FAINT}
     return {"fill": Theme.BTN, "hover": Theme.BTN_HOVER,
             "press": Theme.BTN_PRESS, "fg": Theme.TEXT,
             "off_fill": Theme.BTN, "off_fg": Theme.FAINT}
@@ -1337,12 +1352,27 @@ class RoundButton(_BASE_CANVAS):
         elif self._state == "press":
             fill = colors["press"]
 
-        image = _rounded_photo(self._width, self._height, self.radius, fill, self.under)
         self.delete("all")
         self._keep = []
-        if image is not None:
-            self.create_image(0, 0, image=image, anchor="nw")
-            self._keep.append(image)
+
+        if self.kind == "chip":
+            # 先铺一圈描边色，再往里缩 1px 盖一层底色，就得到描边胶囊
+            ring = colors["border"]
+            layers = [
+                (0, 0, _rounded_photo(self._width, self._height, self.radius,
+                                      ring, self.under)),
+                (1, 1, _rounded_photo(self._width - 2, self._height - 2,
+                                      max(0, self.radius - 1), fill, ring)),
+            ]
+        else:
+            layers = [(0, 0, _rounded_photo(self._width, self._height, self.radius,
+                                            fill, self.under))]
+
+        for x, y, image in layers:
+            if image is not None:
+                self.create_image(x, y, image=image, anchor="nw")
+                self._keep.append(image)
+
         self.create_text(self._width / 2.0, self._height / 2.0, text=self.text,
                          fill=fg, font=self._font)
 
@@ -1513,6 +1543,79 @@ def _attach_scroll(tree, bar, container, autohide=True):
         bar.pack(side="right", fill="y")
 
 
+# ---------------------------------------------------------------- 系统深浅色
+# 与界面自身的明暗是两件事：这里改的是 Windows 全局主题（设置 → 个性化 → 颜色）。
+# 做法与 theme-switcher 里的 PowerShell 脚本一致：写 HKCU 下的两个 DWORD，
+# 再广播 WM_SETTINGCHANGE("ImmersiveColorSet") 让任务栏和已适配的应用立刻重绘。
+SYSTEM_THEME_KEY = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+
+
+def system_theme_available():
+    """Win10/11 才有深浅色；Win7 与该注册表项缺失、以及非 Windows 平台都返回 False。"""
+    if not IS_WINDOWS:
+        return False
+    try:
+        if sys.getwindowsversion().major < 10:
+            return False
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, SYSTEM_THEME_KEY) as key:
+            winreg.QueryValueEx(key, "AppsUseLightTheme")
+        return True
+    except Exception:
+        return False
+
+
+def system_theme_is_dark():
+    if not IS_WINDOWS:
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, SYSTEM_THEME_KEY) as key:
+            value, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+        return int(value) == 0
+    except Exception:
+        return False
+
+
+def _broadcast_color_change():
+    """告诉所有窗口「配色变了」。个别机器上任务栏不跟随，重启资源管理器即可。"""
+    try:
+        import ctypes
+        result = ctypes.c_ulong()
+        ctypes.windll.user32.SendMessageTimeoutW(
+            0xFFFF,             # HWND_BROADCAST
+            0x001A,             # WM_SETTINGCHANGE
+            0, u"ImmersiveColorSet",
+            0x0002,             # SMTO_ABORTIFHUNG
+            2000, ctypes.byref(result))
+    except Exception:
+        pass
+
+
+def set_system_theme(dark):
+    """切换 Windows 全局深浅色，成功返回 True。
+
+    同时写 AppsUseLightTheme（应用）与 SystemUsesLightTheme（系统与任务栏），
+    避免出现「应用深色 + 任务栏浅色」的混搭。
+    """
+    if not IS_WINDOWS:
+        return False
+    value = 0 if dark else 1
+    try:
+        import winreg
+        key = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, SYSTEM_THEME_KEY, 0,
+                                 winreg.KEY_SET_VALUE)
+        try:
+            for name in ("AppsUseLightTheme", "SystemUsesLightTheme"):
+                winreg.SetValueEx(key, name, 0, winreg.REG_DWORD, value)
+        finally:
+            winreg.CloseKey(key)
+    except Exception:
+        return False
+    _broadcast_color_change()
+    return True
+
+
 class SearchWindow:
     """界面主窗口。业务逻辑只有一份，布局按 Theme.STYLE 分两套。"""
 
@@ -1535,6 +1638,8 @@ class SearchWindow:
         self.placeholder_active = True
         self.seg_mode = None
         self.seg_style = None
+        self.btn_system = None
+        self._hint_backup = None
         self.db_label = None
 
         saved = _load_settings()
@@ -1566,6 +1671,8 @@ class SearchWindow:
         self.db_label = None
         self.seg_mode = None
         self.seg_style = None
+        self.btn_system = None
+        self._hint_backup = None
         if Theme.STYLE == "classic":
             self._build_classic_header()
             self._build_classic_status()
@@ -1580,13 +1687,25 @@ class SearchWindow:
         self.update_status(u"就绪")
 
     def _build_switches(self, parent):
-        """两个分段控件：左边切风格，右边切明暗。"""
+        """外观控件三件：换风格、换本窗口明暗、切换 Windows 全局深浅色。"""
+        under = parent.cget("bg")
         self.seg_style = Segmented(parent, self.STYLE_OPTIONS, Theme.STYLE,
-                                   self._switch_style, under=parent.cget("bg"))
+                                   self._switch_style, under=under)
         self.seg_style.pack(side="left")
         self.seg_mode = Segmented(parent, self.MODE_OPTIONS, Theme.MODE,
-                                  self._switch_mode, under=parent.cget("bg"))
+                                  self._switch_mode, under=under)
         self.seg_mode.pack(side="left", padx=(6, 0))
+
+        # Win7 与 Linux 没有系统级深色模式，这种情况下整个按钮都不出现
+        if system_theme_available():
+            radius = Theme.RADIUS_CTRL + 5 if Theme.STYLE == "modern" else 2
+            self.btn_system = RoundButton(parent, self._system_label(),
+                                          self.toggle_system_theme, kind="chip",
+                                          height=26, radius=radius, font_size=9,
+                                          padx=10)
+            self.btn_system.pack(side="left", padx=(6, 0))
+            self.btn_system.bind("<Enter>", self._hint_system_theme, add="+")
+            self.btn_system.bind("<Leave>", self._clear_hint, add="+")
 
     def _build_search_field(self, parent, modern):
         """搜索框。新版是圆角白底，经典是 1px 方框。"""
@@ -1933,6 +2052,47 @@ class SearchWindow:
             return
         self.root.after(10, lambda: self._apply_theme(style=style))
 
+    # -------------------------------------------------------- 系统深浅色切换
+    def _system_label(self):
+        return u"系统深色" if system_theme_is_dark() else u"系统浅色"
+
+    def _hint_system_theme(self, event=None):
+        self._hint_backup = self.status.cget("text")
+        self.update_status(u"点击切换 Windows 全局深浅色，本窗口会跟着变")
+
+    def _clear_hint(self, event=None):
+        if self._hint_backup is not None:
+            self.update_status(self._hint_backup)
+            self._hint_backup = None
+
+    def toggle_system_theme(self):
+        """改 Windows 全局主题，并让本窗口跟到同一明暗。
+
+        按钮只是入口，真正的写盘逻辑在 set_system_theme 里，和 theme-switcher
+        的 PowerShell 版本做的是同一件事。
+        """
+        if self.busy:
+            self.update_status(u"正在索引中，完成后再切换系统主题")
+            return
+        if not system_theme_available():
+            self.update_status(u"当前系统不支持深色模式（需要 Windows 10 及以上）")
+            return
+
+        target_dark = not system_theme_is_dark()
+        if not set_system_theme(target_dark):
+            self.update_status(u"切换失败：没能写入注册表，可能是权限被限制")
+            return
+
+        mode = "dark" if target_dark else "light"
+        done = u"已把 Windows 切到%s模式" % (u"深色" if target_dark else u"浅色")
+
+        def apply():
+            self._apply_theme(mode=mode)
+            self.update_status(done)
+
+        # 点的是控件本身，等这次事件走完再拆界面重建
+        self.root.after(10, apply)
+
     def _switch_theme(self, mode):
         """旧名字，保留给验证脚本调用。"""
         self._apply_theme(mode=mode)
@@ -2271,7 +2431,12 @@ class SearchWindow:
                         self.run_search()
         except queue.Empty:
             pass
-        self.root.after(120, self.poll_queue)
+        except tk.TclError:
+            return  # 窗口已经关了，不用再排下一轮
+        try:
+            self.root.after(120, self.poll_queue)
+        except tk.TclError:
+            pass
 
 
 def run_gui():

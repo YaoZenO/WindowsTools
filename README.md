@@ -5,7 +5,7 @@
 | 工具 | 干什么 | 位置 |
 | --- | --- | --- |
 | **file-search** 本地全文检索 | 检索文件名里看不出、正文里却有的内容（Word / Excel / PPT / PDF / WPS / 纯文本） | `file-search/` |
-| **theme-switcher** 深浅色切换 | 一键在 Windows 浅色 / 深色之间切换，不用翻设置面板 | `theme-switcher/` |
+| **theme-switcher** 深浅色切换 | 一键在 Windows 浅色 / 深色之间切换，不用翻设置面板（也内置在检索界面右上角） | `theme-switcher/` |
 
 两套工具都适配 **Windows 7 / 10 / 11**；全文检索额外支持 **Linux（银河麒麟、中标麒麟、UOS、Ubuntu）**。
 
@@ -53,15 +53,16 @@ python ftsearch.py stats
 
 ### 深浅色切换
 
-```
-双击 theme-switcher\切换深浅色.vbs
-```
+两种用法，改的是同一个东西（Windows 全局主题）：
 
-想要热键就右键 `创建桌面快捷方式.ps1` → 使用 PowerShell 运行，生成桌面快捷方式并绑定 `Ctrl+Alt+T`。
+1. **在检索界面里点**：右上角第三个控件「系统浅色 / 系统深色」，点一下系统主题翻转，这个窗口也跟着换。
+2. **不开界面**：双击 `theme-switcher\切换深浅色.vbs`。
+
+想要热键就右键 `theme-switcher\创建桌面快捷方式.ps1` → 使用 PowerShell 运行，生成桌面快捷方式并绑定 `Ctrl+Alt+T`。
 
 原理是改写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize` 下的
 `AppsUseLightTheme` / `SystemUsesLightTheme`，再广播 `WM_SETTINGCHANGE("ImmersiveColorSet")`，
-所以任务栏、开始菜单和已适配的应用会立刻跟着变，不重启资源管理器。Win7 没有深色模式，该工具在 Win7 上不可用。
+所以任务栏、开始菜单和已适配的应用会立刻跟着变，不重启资源管理器。Win7 没有深色模式，该功能在 Win7 上自动隐藏。
 
 ## 开发说明
 
