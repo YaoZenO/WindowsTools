@@ -23,24 +23,29 @@
 | 平台 | 全文检索 | 深浅色切换 | 验证状态 |
 | --- | --- | --- | --- |
 | Windows 10 / 11 | ✅ | ✅ | 已验证 |
-| Windows 7 | ✅ | 不支持（该系统无全局深浅色） | 已验证，使用 `win7` 专用包 |
-| macOS 10.14+ | ✅ | ✅（改写 `AppleInterfaceStyle`） | ⚠️ 未验证：只有代码路径，没在 Mac 上跑过 |
-| Linux（银河麒麟 / 中标麒麟 / UOS / Ubuntu） | ✅ | 不支持 | ⚠️ 未验证：麒麟实机的双击 `.sh` 行为、系统中文字体名 |
+| Windows 7 SP1 32 位 | ✅ | 不支持（该系统无全局深浅色） | 已验证：Hyper-V 真机全流程测试，需先装 [KB2533623](https://github.com/YaoZenO/WindowsTools/releases/download/v0.1.0/Windows6.1-KB2533623-x86.msu) |
+| macOS 10.14+ | ✅ | ✅（改写 `AppleInterfaceStyle`） | CI 构建并冒烟启动；AppleInterfaceStyle 改写逻辑未在实机深度验证 |
+| Linux（银河麒麟 / 中标麒麟 / UOS / Ubuntu） | ✅ | 不支持 | CI 在 Ubuntu 20.04 容器构建并冒烟启动；麒麟实机的双击 `.sh` 行为、系统中文字体名未验证 |
 
 已知限制：扫描件 PDF 暂不支持 OCR，只提取文字层。
 
 ## 获取与运行
 
-**方式一：下载发行版（推荐，Windows）**
+**方式一：下载发行版（推荐）**
 
 到 [Releases](https://github.com/YaoZenO/WindowsTools/releases/latest) 下载最新版，按系统选择：
 
 | 系统 | 选哪个文件 |
 | --- | --- |
-| Windows 10 / 11 | `*-setup.exe`（安装版）或 `*-portable.zip`（便携版，解压即用） |
-| Windows 7 | `*-win7-portable.zip` |
+| Windows 10 / 11 | `WindowsTools-0.1-win10-11-setup.exe`（安装版）或 `WindowsTools-0.1-win10-11-portable.zip`（便携版，解压即用） |
+| Windows 7 SP1 32 位 | `WindowsTools-Win7-0.1-setup.exe` 或 `WindowsTools-0.1-win7-portable.zip` |
+| macOS（Apple Silicon） | `WindowsTools-0.1-macos-arm64.dmg` |
+| macOS（Intel） | `WindowsTools-0.1-macos-x64.dmg` |
+| Linux（Debian 系 / 银河麒麟 V10 / UOS） | `WindowsTools-0.1-linux-amd64.deb` 或 `WindowsTools-0.1-linux-portable.tar.gz` |
 
-发行版已内置运行环境，不需要另装 Python。
+发行版已内置运行环境，不需要另装 Python。Linux 包基于 Ubuntu 20.04（glibc 2.31）构建，兼容麒麟 V10 / UOS 等较老发行版；更新的发行版可直接使用。macOS / Linux 包由 GitHub Actions 在真实系统上构建并通过启动冒烟测试。
+
+**Windows 7 专用说明**：需要 SP1 且先安装 KB2533623（微软官方补丁，Release 附件已提供 `Windows6.1-KB2533623-x86.msu`，双击安装后重启一次）。没装该补丁会报「DLL load failed … 参数不正确」。
 
 **方式二：从源码运行（所有平台）**
 
@@ -116,6 +121,7 @@ WindowsTools/
 │  ├─ 切换深浅色.vbs           双击切换
 │  └─ 创建桌面快捷方式.ps1      生成快捷方式并绑定 Ctrl+Alt+T
 ├─ install/                   Inno Setup 安装脚本
+├─ .github/workflows/         CI：macOS（双架构 dmg）/ Linux（deb + tar.gz）构建、冒烟测试并自动挂 Release
 ├─ dev/                       回归脚本、截图脚本与设计笔记
 └─ docs/screenshots/          README 用的截图
 ```
@@ -141,8 +147,6 @@ WindowsTools/
 
 `file-search/lib/` 内置了以下纯 Python 包，均为与 GPL-3.0 兼容的宽松许可证，各自遵循其原许可（许可文件在各自目录内，分发时请保留）：
 
-| 包 | 版本 | 说明 |
-| --- | --- | --- |
 | 包 | 版本 | 许可证 | 说明 |
 | --- | --- | --- | --- |
 | pypdf | 3.17.4 | BSD-3-Clause | 3.17 是最后支持 Python 3.8 的版本线 |
