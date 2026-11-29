@@ -61,6 +61,20 @@ jobs:
             --distpath dist --workpath build/pyi \
             file-search/ftsearch.py
 
+      - name: Patch base_library.zip with ipaddress
+        run: |
+          python - <<'PY'
+          import glob, ipaddress, zipfile
+          targets = glob.glob('dist/**/base_library.zip', recursive=True)
+          print('found:', targets)
+          for p in targets:
+              z = zipfile.ZipFile(p, 'a')
+              if 'ipaddress.py' not in z.namelist():
+                  z.write(ipaddress.__file__, 'ipaddress.py')
+                  print('patched', p)
+              z.close()
+          PY
+
       - name: Smoke test (launch and stay alive)
         run: |
           ./dist/WindowsTools.app/Contents/MacOS/WindowsTools &
