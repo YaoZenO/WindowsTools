@@ -32,6 +32,7 @@ jobs:
         run: |
           python3 -m PyInstaller --noconfirm --clean --windowed \
             --name WindowsTools \
+            --hidden-import ipaddress \
             --add-data "file-search/lib:lib" \
             --paths file-search \
             --distpath dist --workpath build/pyi \

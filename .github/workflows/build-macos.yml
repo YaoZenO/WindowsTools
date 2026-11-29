@@ -54,6 +54,7 @@ jobs:
         run: |
           pyinstaller --noconfirm --clean --windowed \
             --name WindowsTools \
+            --hidden-import ipaddress \
             --icon build/app.icns \
             --add-data "file-search/lib:lib" \
             --paths file-search \
