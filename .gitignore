@@ -19,6 +19,7 @@ _dist_stage/
 _shots/
 _shots_test/
 dist/
+dist-win7/
 build/
 release/
 *.xwd
