@@ -13,6 +13,9 @@ venv/
 tools/
 tools/install.log
 
+# 虚拟机测试（ISO、虚拟硬盘，体积大不入库）
+vm/
+
 # 构建、截图等中间产物
 _build/
 _dist/
