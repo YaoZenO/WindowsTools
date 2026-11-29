@@ -32,7 +32,7 @@ jobs:
             --name WindowsTools \
             --add-data "file-search/lib:lib" \
             --paths file-search \
-            --distpath dist --workpath build/pyi --specpath build \
+            --distpath dist --workpath build/pyi \
             file-search/ftsearch.py
 
       - name: Smoke test under Xvfb
