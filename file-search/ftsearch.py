@@ -35,7 +35,7 @@ import zlib
 from pathlib import Path
 
 APP_TITLE = "本地全文检索"
-APP_VERSION = "1.0"
+APP_VERSION = "0.1"
 SCHEMA_VERSION = "2"
 
 IS_WINDOWS = sys.platform.startswith("win")
