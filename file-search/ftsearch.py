@@ -9,6 +9,7 @@ SQLite 3.34 才有的 trigram 分词器，因此 Python 3.8 自带的 SQLite 3.3
     python ftsearch.py index <目录>...  命令行建立索引
     python ftsearch.py search <关键词>  命令行检索
     python ftsearch.py stats           查看索引规模
+    python ftsearch.py doctor          环境自检（依赖、库、目录是否就绪）
     python ftsearch.py selftest        界面自检（不显示窗口）
 
 索引文件默认存放位置：
@@ -28,20 +29,42 @@ import sqlite3
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import traceback
 import zipfile
 import zlib
 from pathlib import Path
 
 APP_TITLE = "本地全文检索"
 APP_VERSION = "0.1"
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
+
+KIND_FILE = "file"
+KIND_DIR = "dir"
 
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MACOS = sys.platform == "darwin"
 
 BASE_DIR = Path(__file__).resolve().parent
+
+
+def _writable_dir(path):
+    """真的往目录里写一个临时文件，比 os.access 可靠。
+
+    Windows 上 os.access 只看只读属性位的组合，遇到 ACL、虚拟化重定向、
+    或者 Program Files 这种需要提权的目录会给出错误结论；实际写一次才知道。
+    """
+    try:
+        path = Path(path)
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / (".write-probe-%d" % os.getpid())
+        probe.write_bytes(b"ok")
+        probe.unlink()
+        return True
+    except Exception:
+        return False
 
 
 def _default_data_dir():
@@ -53,20 +76,32 @@ def _default_data_dir():
 
     绿色版例外：打包后的 exe 旁边如果有 data 目录，就只往那里写，一个字节都不
     落到系统目录，整个文件夹拷走就能带着走。
+
+    回退顺序是写死的：绿色版 data 目录 → 用户数据目录 → 系统临时目录。
+    放在别人电脑的 Program Files、只读 U 盘、网络盘里解压时，前一级写不进去
+    就自动往下退，不会因为「建不了 index.db」在启动阶段直接崩掉。
     """
     try:
         exe_dir = Path(sys.executable).resolve().parent
     except Exception:
         exe_dir = BASE_DIR
+
+    candidates = []
     if getattr(sys, "frozen", False) and (exe_dir / "data").is_dir():
-        return exe_dir / "data"
+        candidates.append(exe_dir / "data")
     if IS_WINDOWS:
         base = os.environ.get("LOCALAPPDATA") or str(BASE_DIR)
     elif IS_MACOS:
         base = str(Path.home() / "Library" / "Application Support")
     else:
         base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    return Path(base) / "FileSearch"
+    candidates.append(Path(base) / "FileSearch")
+    candidates.append(Path(tempfile.gettempdir()) / "FileSearch")
+
+    for candidate in candidates:
+        if _writable_dir(candidate):
+            return candidate
+    return candidates[-1]
 
 
 DATA_DIR = _default_data_dir()
@@ -86,12 +121,31 @@ PDF_EXTS = {".pdf"}
 LEGACY_EXTS = {".doc", ".xls", ".ppt", ".wps", ".et", ".dps", ".dot", ".xlt", ".pot"}
 SUPPORTED_EXTS = (TEXT_EXTS | DOCX_EXTS | PPTX_EXTS | XLSX_EXTS | PDF_EXTS | LEGACY_EXTS)
 
+# 遍历时整枝剪掉的目录。判断标准只有一条：这里面的东西不是用户自己的资料。
+# 版本库元数据、系统回收站、Python / Node 的依赖缓存都属于"重新生成得出来"，
+# 收录进来只会把索引撑胖、把结果挤满。dist / build / env / .idea 这类
+# 既是构建产物、又常被用户拿来当普通文件夹，所以不再跳过——跳过它们会让
+# "明明存在却搜不到"重现。
 SKIP_DIRS = {
-    ".git", ".svn", ".hg", "node_modules", "__pycache__", ".venv", "venv", "env",
-    "$RECYCLE.BIN", "System Volume Information", ".idea", ".vs", "dist", "build",
+    ".git", ".svn", ".hg", ".bzr", "node_modules", "__pycache__",
+    ".venv", "venv", "$RECYCLE.BIN", "System Volume Information",
 }
 MAX_FILE_SIZE = 20 * 1024 * 1024
 MAX_PDF_PAGES = 300
+
+
+def is_searchable_dir(name):
+    """目录名是否值得走进去。
+
+    隐藏目录（.git / .cache / .config 等）在资源管理器里默认不显示，
+    里面多数是程序自己写的状态文件，一并跳过；其余目录一律递归。
+    """
+    if not name or name in SKIP_DIRS:
+        return False
+    if name.startswith("."):
+        return False
+    return True
+
 
 # 便携依赖：若脚本同级目录下存在 lib\pypdf（离线解压好的库），优先从那里加载。
 # 这样 Win7 机器不需要联网、不需要 pip，也不会污染系统 Python 的 site-packages。
@@ -112,26 +166,32 @@ _VENDOR_LIB = _vendor_root()
 if _VENDOR_LIB.is_dir():
     sys.path.insert(0, str(_VENDOR_LIB))
 
+# 依赖加载失败的原始原因留着，自检时原样报出来——"组件缺失"这四个字对排查没用
+PDF_ERROR = OLE_ERROR = XLRD_ERROR = None
+
 try:
     from pypdf import PdfReader
     HAS_PDF = True
-except Exception:
+except Exception as _exc:
     PdfReader = None
     HAS_PDF = False
+    PDF_ERROR = "%s: %s" % (type(_exc).__name__, _exc)
 
 try:
     import olefile
     HAS_OLE = True
-except Exception:
+except Exception as _exc:
     olefile = None
     HAS_OLE = False
+    OLE_ERROR = "%s: %s" % (type(_exc).__name__, _exc)
 
 try:
     import xlrd
     HAS_XLRD = True
-except Exception:
+except Exception as _exc:
     xlrd = None
     HAS_XLRD = False
+    XLRD_ERROR = "%s: %s" % (type(_exc).__name__, _exc)
 
 CJK_PATTERN = re.compile(u"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 WORD_PATTERN = re.compile(r"[a-z0-9_]+")
@@ -525,7 +585,11 @@ def _scan_readable(blob, limit=MAX_FILE_SIZE):
 
 
 class Store:
-    """SQLite 存储层。正文存 docs.body，分词结果存 FTS5，两者用 rowid 对齐。"""
+    """SQLite 存储层。正文存 docs.body，分词结果存 FTS5，两者用 rowid 对齐。
+
+    docs 表现在同时收文件和文件夹：kind 区分两者，name 存小写后的名字，
+    专门给「按名字搜」用。文件夹没有正文，所以不写 FTS，只靠自己那一行参与匹配。
+    """
 
     def __init__(self, db_path=DB_PATH):
         self.db_path = Path(db_path)
@@ -534,6 +598,7 @@ class Store:
         self.conn.row_factory = sqlite3.Row
         self.lock = threading.Lock()
         self.fts_ready = True
+        self._rebuilt = False
         self._init_schema()
 
     def _init_schema(self):
@@ -552,8 +617,14 @@ class Store:
             self.conn.execute(
                 "CREATE TABLE IF NOT EXISTS docs ("
                 " id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL,"
+                " kind TEXT NOT NULL DEFAULT '%s', name TEXT,"
                 " mtime REAL, size INTEGER, ext TEXT, body TEXT,"
-                " indexed_at REAL)")
+                " indexed_at REAL)" % KIND_FILE)
+            try:
+                self.conn.execute(
+                    "CREATE INDEX IF NOT EXISTS docs_name ON docs(name)")
+            except sqlite3.Error:
+                pass
             try:
                 self.conn.execute(
                     "CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(tokens)")
@@ -562,19 +633,41 @@ class Store:
             self.conn.execute(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema', ?)",
                 (SCHEMA_VERSION,))
+            if self._rebuilt:
+                # 旧库结构对不上，docs 已清空。folders 保留，用户不用重新挑目录，
+                # 但必须重扫一次才有名字可搜，所以留一个标记让界面提示。
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO meta(key, value)"
+                    " VALUES ('needs_reindex', '1')")
 
     def _migrate_if_needed(self):
+        """结构升级：只认能用的表，认不出就丢掉文档与全文索引后重建。
+
+        这里刻意**不删 folders**：目录列表是用户的劳动成果，丢了要重新一个个点回来。
+        """
         exists = self.conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='docs'").fetchone()
         if not exists:
             return
         columns = [row[1] for row in
                    self.conn.execute("PRAGMA table_info(docs)").fetchall()]
-        if "body" in columns and "indexed_at" in columns:
+        required = {"body", "indexed_at", "kind", "name"}
+        if required.issubset(set(columns)):
             return
         self.conn.execute("DROP TABLE IF EXISTS fts")
         self.conn.execute("DROP TABLE IF EXISTS docs")
-        self.conn.execute("DROP TABLE IF EXISTS folders")
+        self._rebuilt = True
+
+    def needs_reindex(self):
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT value FROM meta WHERE key='needs_reindex'").fetchone()
+        return bool(row and str(row["value"]) not in ("", "0"))
+
+    def clear_needs_reindex(self):
+        with self.lock:
+            self.conn.execute("DELETE FROM meta WHERE key='needs_reindex'")
+            self.conn.commit()
 
     def close(self):
         with self.lock:
@@ -582,14 +675,18 @@ class Store:
 
     def stats(self):
         with self.lock:
-            documents = self.conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
+            documents = self.conn.execute(
+                "SELECT COUNT(*) FROM docs WHERE kind=?", (KIND_FILE,)).fetchone()[0]
+            directories = self.conn.execute(
+                "SELECT COUNT(*) FROM docs WHERE kind=?", (KIND_DIR,)).fetchone()[0]
             folders = self.conn.execute("SELECT COUNT(*) FROM folders").fetchone()[0]
             size = self.db_path.stat().st_size if self.db_path.exists() else 0
-        return {"documents": documents, "folders": folders, "db_bytes": size}
+        return {"documents": documents, "directories": directories,
+                "folders": folders, "db_bytes": size}
 
     @staticmethod
     def _child_prefix(folder_path):
-        """构造「该文件夹下所有文件」的 LIKE 前缀，分隔符按当前平台取。"""
+        """构造「该文件夹下所有条目」的 LIKE 前缀，分隔符按当前平台取。"""
         stripped = folder_path.rstrip("\\/")
         if not stripped:              # 根目录：/ 或 C:\ 被 rstrip 吃掉了
             stripped = folder_path
@@ -603,9 +700,14 @@ class Store:
             for row in rows:
                 prefix = self._child_prefix(row["path"])
                 count = self.conn.execute(
-                    "SELECT COUNT(*) FROM docs WHERE path LIKE ?", (prefix,)).fetchone()[0]
+                    "SELECT COUNT(*) FROM docs WHERE kind=? AND path LIKE ?",
+                    (KIND_FILE, prefix)).fetchone()[0]
+                dirs = self.conn.execute(
+                    "SELECT COUNT(*) FROM docs WHERE kind=? AND path LIKE ?",
+                    (KIND_DIR, prefix)).fetchone()[0]
                 result.append({"id": row["id"], "path": row["path"],
-                               "count": count, "last_scan": row["last_scan"]})
+                               "count": count, "dirs": dirs,
+                               "last_scan": row["last_scan"]})
         return result
 
     def add_folder(self, path):
@@ -641,42 +743,85 @@ class Store:
             self.conn.execute("DELETE FROM folders")
             self.conn.commit()
 
-    def _upsert(self, path, mtime, size, ext, body):
-        cursor = self.conn.execute("SELECT id FROM docs WHERE path = ?", (path,))
-        row = cursor.fetchone()
+    def _upsert(self, path, mtime, size, ext, body, kind=KIND_FILE):
+        name = Path(path).name.lower()
+        row = self.conn.execute("SELECT id FROM docs WHERE path = ?", (path,)).fetchone()
         if row:
             doc_id = row["id"]
             self.conn.execute(
-                "UPDATE docs SET mtime=?, size=?, ext=?, body=?, indexed_at=? WHERE id=?",
-                (mtime, size, ext, body, time.time(), doc_id))
+                "UPDATE docs SET kind=?, name=?, mtime=?, size=?, ext=?, body=?,"
+                " indexed_at=? WHERE id=?",
+                (kind, name, mtime, size, ext, body, time.time(), doc_id))
             self.conn.execute("DELETE FROM fts WHERE rowid = ?", (doc_id,))
         else:
             cursor = self.conn.execute(
-                "INSERT INTO docs(path, mtime, size, ext, body, indexed_at)"
-                " VALUES (?,?,?,?,?,?)",
-                (path, mtime, size, ext, body, time.time()))
+                "INSERT INTO docs(path, kind, name, mtime, size, ext, body, indexed_at)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (path, kind, name, mtime, size, ext, body, time.time()))
             doc_id = cursor.lastrowid
-        if self.fts_ready:
+        if kind == KIND_FILE and self.fts_ready and body:
             self.conn.execute(
                 "INSERT INTO fts(rowid, tokens) VALUES (?,?)",
                 (doc_id, " ".join(tokenize(body))))
+        return doc_id
+
+    def _index_dir(self, path, stats, errors):
+        """把一个子目录记进 docs。目录没有正文，只记名字与修改时间。"""
+        key = str(path)
+        try:
+            info = path.stat()
+        except OSError as exc:
+            stats["failed"] += 1
+            errors.append("%s: %s" % (key, exc))
+            return
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT kind, mtime FROM docs WHERE path=?", (key,)).fetchone()
+            if row and row["kind"] == KIND_DIR and row["mtime"] == info.st_mtime:
+                stats["unchanged"] += 1
+                return
+            try:
+                self._upsert(key, info.st_mtime, 0, "", "", kind=KIND_DIR)
+                self.conn.commit()
+                stats["dirs"] += 1
+            except sqlite3.Error as exc:
+                self.conn.rollback()
+                errors.append("%s: %s" % (key, exc))
 
     def index_folder(self, folder, progress=None, should_stop=None):
+        """递归扫描一个文件夹：每一级子目录与受支持的文档都入库。
+
+        子目录本身也要收录。只收文件的话，一个"全是子文件夹"的目录
+        会一条结果都搜不出来，用户看到的就是"搜什么都是空的"。
+        """
         folder_path = Path(folder).resolve()
-        stats = {"scanned": 0, "indexed": 0, "unchanged": 0,
-                 "skipped": 0, "failed": 0, "pdf_missing": 0}
+        stats = {"scanned": 0, "indexed": 0, "dirs": 0, "unchanged": 0,
+                 "skipped": 0, "failed": 0, "removed": 0, "pdf_missing": 0}
         errors = []
         if not folder_path.exists():
             errors.append("%s 不存在" % folder)
             return stats, errors
 
         self.add_folder(str(folder_path))
+        root = str(folder_path)
+        root_key = root.rstrip("\\/") or root
+        seen = set()
+        stopped = False
 
-        for current, dirnames, filenames in os.walk(str(folder_path)):
+        def on_walk_error(exc):
+            errors.append("%s: %s" % (getattr(exc, "filename", "") or "?", exc))
+
+        for current, dirnames, filenames in os.walk(root, onerror=on_walk_error):
             if should_stop and should_stop():
+                stopped = True
                 break
-            dirnames[:] = [name for name in dirnames
-                           if name not in SKIP_DIRS and not name.startswith(".")]
+            dirnames[:] = sorted(name for name in dirnames if is_searchable_dir(name))
+            current_path = Path(current)
+            current_key = str(current_path)
+            # 根目录自己由 folders 表代表，不再作为一条搜索结果出现
+            if (current_key.rstrip("\\/") or current_key) != root_key:
+                seen.add(current_key)
+                self._index_dir(current_path, stats, errors)
             for filename in filenames:
                 if filename.startswith(".") or filename.startswith("~$"):
                     continue
@@ -698,6 +843,7 @@ class Store:
                         "SELECT id FROM docs WHERE path=? AND mtime=? AND size=?",
                         (str(file_path), info.st_mtime, info.st_size)).fetchone()
                 if row:
+                    seen.add(str(file_path))
                     stats["unchanged"] += 1
                     continue
 
@@ -713,6 +859,7 @@ class Store:
                         self._upsert(str(file_path), info.st_mtime,
                                      info.st_size, suffix, body)
                         self.conn.commit()
+                        seen.add(str(file_path))
                         stats["indexed"] += 1
                     except sqlite3.Error as exc:
                         self.conn.rollback()
@@ -721,63 +868,158 @@ class Store:
                     progress("正在索引第 %d 个：%s"
                              % (stats["indexed"], file_path.name))
 
+        if not stopped:
+            stats["removed"] = self._drop_stale(root, seen)
         with self.lock:
             self.conn.execute("UPDATE folders SET last_scan=? WHERE path=?",
-                              (time.time(), str(folder_path)))
+                              (time.time(), root))
             self.conn.commit()
+        if not stopped:
+            self.clear_needs_reindex()
         if progress:
-            progress("完成：新增 %d，未变 %d，失败 %d"
-                     % (stats["indexed"], stats["unchanged"], stats["failed"]))
+            progress("完成：新增 %d 篇文档、%d 个文件夹，未变 %d，失效移除 %d，失败 %d"
+                     % (stats["indexed"], stats["dirs"], stats["unchanged"],
+                        stats["removed"], stats["failed"]))
         return stats, errors
 
+    def _drop_stale(self, root, seen):
+        """删掉本次没有再见到的条目：文件被删、改名、或搬走之后不该还留在结果里。"""
+        removed = 0
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT id, path FROM docs WHERE path LIKE ?",
+                (self._child_prefix(root),)).fetchall()
+            for row in rows:
+                if row["path"] in seen:
+                    continue
+                self.conn.execute("DELETE FROM fts WHERE rowid = ?", (row["id"],))
+                self.conn.execute("DELETE FROM docs WHERE id = ?", (row["id"],))
+                removed += 1
+            if removed:
+                self.conn.commit()
+        return removed
+
+    def _name_hits(self, lowered_terms, phrase, limit):
+        """名字与路径匹配，返回 [(row, 分数)]。
+
+        先按 name 列匹配（真正的文件/文件夹名字），不够数再按完整路径补一轮，
+        这样搜「出差」既能找到名为 出差 的文件夹，也能找到 出差/2024/报告.docx。
+        """
+        if not lowered_terms:
+            return []
+        like = [_like_pattern(term) for term in lowered_terms]
+        clause = " AND ".join(["name LIKE ? ESCAPE '\\'"] * len(like))
+        try:
+            rows = self.conn.execute(
+                "SELECT path, kind, name FROM docs WHERE " + clause +
+                " ORDER BY length(name), name LIMIT ?", like + [limit]).fetchall()
+        except sqlite3.Error:
+            rows = []
+        scored = []
+        for row in rows:
+            name = row["name"] or ""
+            if name == phrase:
+                score = 100
+            elif name.startswith(phrase):
+                score = 80
+            else:
+                score = 60
+            scored.append((row, score))
+        if len(scored) >= limit:
+            return scored
+        path_clause = " AND ".join(["path LIKE ? ESCAPE '\\'"] * len(like))
+        try:
+            more = self.conn.execute(
+                "SELECT path, kind, name FROM docs WHERE " + path_clause +
+                " LIMIT ?", like + [limit]).fetchall()
+        except sqlite3.Error:
+            more = []
+        known = set(row["path"] for row, _ in scored)
+        for row in more:
+            if row["path"] in known:
+                continue
+            known.add(row["path"])
+            scored.append((row, 40))
+        return scored
+
+    def _body_hits(self, query, limit):
+        """正文匹配，返回 {路径: 正文}。FTS 不可用或没命中时退回 LIKE。"""
+        rows = []
+        expression = build_match_expression(query)
+        if self.fts_ready and expression:
+            try:
+                rows = self.conn.execute(
+                    "SELECT d.path, d.body FROM fts JOIN docs d ON d.id = fts.rowid"
+                    " WHERE fts MATCH ? ORDER BY rank LIMIT ?",
+                    (expression, limit)).fetchall()
+            except sqlite3.Error:
+                rows = []
+        if not rows:
+            rows = self.conn.execute(
+                "SELECT path, body FROM docs WHERE kind=? AND body LIKE ? ESCAPE '\\'"
+                " LIMIT ?", (KIND_FILE, _like_pattern(query), limit)).fetchall()
+        hits = {}
+        for row in rows:
+            path = row["path"]
+            if path not in hits:
+                hits[path] = row["body"] or ""
+        return hits
+
     def search(self, query, limit=80):
+        """先按名字、再按上级目录名、最后按正文，依次给出结果。
+
+        文件和文件夹同等对待：文件夹没有正文，只参与名字与路径两类匹配。
+        """
         query = (query or "").strip()
         if not query:
             return []
-        results = []
-        seen = set()
+        terms = [term for term in re.split(r"\s+", query) if term]
+        lowered_terms = [term.lower() for term in terms]
+        phrase = " ".join(lowered_terms)
 
         with self.lock:
-            body_hits = {}
-            rows = []
-            expression = build_match_expression(query)
-            if self.fts_ready and expression:
-                try:
-                    rows = self.conn.execute(
-                        "SELECT d.path, d.body FROM fts JOIN docs d ON d.id = fts.rowid"
-                        " WHERE fts MATCH ? ORDER BY rank LIMIT ?",
-                        (expression, limit)).fetchall()
-                except sqlite3.Error:
-                    rows = []
+            name_hits = self._name_hits(lowered_terms, phrase, limit * 3)
+            body_hits = self._body_hits(query, limit * 2)
 
-            if not rows:
-                rows = self.conn.execute(
-                    "SELECT path, body FROM docs WHERE body LIKE ? LIMIT ?",
-                    ("%" + query + "%", limit)).fetchall()
+        name_hits.sort(key=lambda entry: (-entry[1], len(entry[0]["name"] or ""),
+                                          entry[0]["name"] or ""))
+        results = []
+        seen = set()
+        positions = {}
+        for row, _score in name_hits:
+            path = row["path"]
+            if path in seen:
+                continue
+            seen.add(path)
+            is_dir = row["kind"] == KIND_DIR
+            positions[path] = len(results)
+            results.append({"path": path,
+                            "snippet": u"文件夹" if is_dir else u"（文件名命中）",
+                            "kind": "dir" if is_dir else "name",
+                            "is_dir": is_dir})
 
-            for row in rows:
-                path = row["path"]
-                if path not in body_hits:
-                    body_hits[path] = _plain_snippet(row["body"] or "", query)
-
-            name_rows = self.conn.execute(
-                "SELECT path FROM docs WHERE path LIKE ? LIMIT 40",
-                ("%" + query + "%",)).fetchall()
-            for row in name_rows:
-                path = row["path"]
-                if path in seen:
-                    continue
-                seen.add(path)
-                results.append({"path": path,
-                                "snippet": body_hits.get(path, "（文件名命中）"),
-                                "kind": "name"})
-
-            for path, snippet in body_hits.items():
-                if path in seen:
-                    continue
-                seen.add(path)
-                results.append({"path": path, "snippet": snippet, "kind": "body"})
+        for path, body in body_hits.items():
+            snippet = _plain_snippet(body, query)
+            if path in positions:
+                # 名字命中的文件如果正文也命中，把片段换成真正的内容摘要
+                results[positions[path]]["snippet"] = snippet
+                continue
+            if path in seen:
+                continue
+            seen.add(path)
+            results.append({"path": path, "snippet": snippet,
+                            "kind": "body", "is_dir": False})
         return results[:limit]
+
+
+def _like_pattern(term):
+    """把用户输入包成 LIKE 模式，顺便转义 % 与 _。
+
+    不转义的话，搜「100%」会把 % 当通配符，搜「a_b」会连 aXb 一起命中。
+    """
+    escaped = (term.replace("\\", "\\\\").replace("%", "\\%")
+               .replace("_", "\\_"))
+    return "%" + escaped + "%"
 
 
 def _plain_snippet(body, query, radius=36):
@@ -842,6 +1084,27 @@ def _gui_snippet(text, limit=20):
     return body
 
 
+def _dir_summary(path):
+    """预览面板里给文件夹一行"装着什么"，读不到就直说读不到。"""
+    try:
+        entries = list(os.scandir(str(path)))
+    except OSError:
+        return u"无法读取（可能已删除或没有权限）"
+    folders = files = 0
+    for entry in entries:
+        try:
+            if entry.is_dir():
+                folders += 1
+            else:
+                files += 1
+        except OSError:
+            continue
+    total = folders + files
+    if total == 0:
+        return u"空文件夹"
+    return u"%d 个子文件夹、%d 个文件，共 %d 项" % (folders, files, total)
+
+
 def open_path(path):
     """用系统默认程序打开文件。Windows 用 startfile，Linux 用 xdg-open。"""
     target = str(path)
@@ -877,6 +1140,9 @@ def reveal_path(path):
 
 def run_cli(argv):
     command = argv[1] if len(argv) > 1 else "gui"
+    # 自检必须在建库之前跑：库都建不出来的时候，恰恰最需要看到诊断结果
+    if command == "doctor":
+        return doctor()
     store = Store()
 
     if command == "index":
@@ -887,9 +1153,11 @@ def run_cli(argv):
         for folder in folders:
             stats, errors = store.index_folder(
                 folder, progress=lambda message: print(message, flush=True))
-            print("【%s】扫描 %d，新增 %d，未变 %d，跳过 %d，失败 %d"
-                  % (folder, stats["scanned"], stats["indexed"],
-                     stats["unchanged"], stats["skipped"], stats["failed"]))
+            print("【%s】扫描 %d 篇文档、%d 个子文件夹，新增 %d，未变 %d，"
+                  "失效移除 %d，跳过 %d，失败 %d"
+                  % (folder, stats["scanned"], stats["dirs"], stats["indexed"],
+                     stats["unchanged"], stats["removed"], stats["skipped"],
+                     stats["failed"]))
             for line in errors[:3]:
                 print("  " + line)
         store.close()
@@ -901,7 +1169,8 @@ def run_cli(argv):
             print("请提供关键词")
             return 1
         for item in store.search(query):
-            print(item["path"])
+            label = "[文件夹] " if item.get("is_dir") else ""
+            print(label + item["path"])
             if item["snippet"]:
                 print("    " + item["snippet"][:160])
         store.close()
@@ -915,10 +1184,12 @@ def run_cli(argv):
 
     if command == "stats":
         data = store.stats()
-        print("文档数 %d，索引文件夹 %d，索引体积 %.1f MB"
-              % (data["documents"], data["folders"], data["db_bytes"] / 1024 / 1024))
+        print("文档数 %d，子文件夹 %d，索引文件夹 %d，索引体积 %.1f MB"
+              % (data["documents"], data["directories"], data["folders"],
+                 data["db_bytes"] / 1024 / 1024))
         for folder in store.list_folders():
-            print("  %s  (%d 篇)" % (folder["path"], folder["count"]))
+            print("  %s  (%d 篇文档 / %d 个子文件夹)"
+                  % (folder["path"], folder["count"], folder["dirs"]))
         store.close()
         return 0
 
@@ -945,6 +1216,178 @@ def selftest():
     except Exception as exc:
         print("界面自检失败：%s: %s" % (type(exc).__name__, exc))
         return 1
+
+
+# ============================================================ 诊断
+
+def _module_version(name):
+    """取一个依赖的版本号。打包后 dist-info 可能被裁掉，所以两条路都试。"""
+    try:
+        from importlib import metadata
+        return metadata.version(name)
+    except Exception:
+        pass
+    module = sys.modules.get(name)
+    for attr in ("__version__", "VERSION", "version"):
+        value = getattr(module, attr, None)
+        if isinstance(value, str):
+            return value
+    return u"未知"
+
+
+def _fts5_available():
+    try:
+        probe = sqlite3.connect(":memory:")
+        try:
+            probe.execute("CREATE VIRTUAL TABLE t USING fts5(x)")
+            return True
+        finally:
+            probe.close()
+    except Exception:
+        return False
+
+
+def _collect_doctor_report():
+    """把「能不能跑」拆成一条条可以直接判断的检查项。
+
+    用户报「打不开」的时候，没有这份东西就只能靠猜；有了它，缺什么一眼可见。
+    """
+    report = [u"WindowsTools 自检报告", u"-" * 40]
+    problems = []
+    frozen = bool(getattr(sys, "frozen", False))
+    report.append(u"版本：%s（索引结构 %s）" % (APP_VERSION, SCHEMA_VERSION))
+    report.append(u"运行方式：%s" % (u"打包版" if frozen else u"源码运行"))
+    bits = 64 if struct.calcsize("P") * 8 == 64 else 32
+    report.append(u"Python：%s（%d 位）" % (sys.version.split()[0], bits))
+    report.append(u"系统：%s %s" % (sys.platform, _os_version()))
+    report.append(u"程序目录：%s" % _exe_dir())
+    report.append(u"数据目录：%s（%s）" % (
+        DATA_DIR, u"可写" if _writable_dir(DATA_DIR) else u"不可写"))
+    if not _writable_dir(DATA_DIR):
+        problems.append(u"数据目录不可写，索引无法保存")
+
+    report.append(u"索引库：%s" % DB_PATH)
+    try:
+        probe = Store(DB_PATH)
+        data = probe.stats()
+        pending = probe.needs_reindex()
+        probe.close()
+        report.append(u"索引内容：%d 篇文档 / %d 个子文件夹 / %d 个索引文件夹"
+                      % (data["documents"], data["directories"], data["folders"]))
+        if pending:
+            report.append(u"索引状态：结构已升级，尚未重建（打开程序后会提示重建）")
+    except Exception as exc:
+        problems.append(u"索引库无法打开：%s" % exc)
+        report.append(u"索引内容：打不开（%s）" % exc)
+
+    report.append(u"SQLite：%s（FTS5 %s）"
+                  % (sqlite3.sqlite_version,
+                     u"可用" if _fts5_available() else u"不可用"))
+    if not _fts5_available():
+        problems.append(u"SQLite 缺少 FTS5，只能退回逐字匹配，慢且易漏")
+
+    for label, flag, version, detail in (
+            (u"pypdf（PDF）", HAS_PDF, _module_version("pypdf"), PDF_ERROR),
+            (u"olefile（doc/xls/ppt）", HAS_OLE, _module_version("olefile"), OLE_ERROR),
+            (u"xlrd（xls）", HAS_XLRD, _module_version("xlrd"), XLRD_ERROR)):
+        report.append(u"%s：%s %s" % (label, u"已加载" if flag else u"缺失", version))
+        if not flag:
+            problems.append(u"%s 组件缺失" % label)
+            if detail:
+                report.append(u"    原因：%s" % detail)
+
+    if _TK_OK:
+        report.append(u"图形界面：Tk %s" % str(tk.TkVersion))
+    else:
+        problems.append(u"缺少 tkinter，图形界面无法启动")
+        report.append(u"图形界面：缺失 tkinter")
+
+    report.append(u"-" * 40)
+    if problems:
+        report.append(u"结论：发现 %d 个问题" % len(problems))
+        for line in problems:
+            report.append(u"  · " + line)
+    else:
+        report.append(u"结论：各项检查通过")
+    return report, problems
+
+
+def _os_version():
+    """Windows 10 和 11 的主版本号都是 10，只能看 build 号：22000 起是 11。"""
+    if IS_WINDOWS:
+        try:
+            info = sys.getwindowsversion()
+            name = "Windows 11" if info.build >= 22000 else "Windows %d" % info.major
+            return "%s（%d.%d.%d）" % (name, info.major, info.minor, info.build)
+        except Exception:
+            return "Windows"
+    return os.name
+
+
+def _exe_dir():
+    """程序所在目录。源码运行时是脚本目录，别报解释器目录。"""
+    if not getattr(sys, "frozen", False):
+        return BASE_DIR
+    try:
+        return Path(sys.executable).resolve().parent
+    except Exception:
+        return BASE_DIR
+
+
+def doctor():
+    """打印自检结果，并把同一份内容写到文件里。
+
+    窗口程序没有控制台，print 出去的内容用户看不到，所以必须落盘。
+    """
+    report, problems = _collect_doctor_report()
+    text = "\n".join(report)
+    print(text)
+    written = []
+    for target in (_exe_dir() / u"诊断报告.txt", DATA_DIR / u"诊断报告.txt"):
+        try:
+            target.write_text(text, encoding="utf-8-sig")
+            written.append(target)
+        except Exception:
+            continue
+    for target in written:
+        print(u"报告已写入：%s" % target)
+    return 1 if problems else 0
+
+
+def _write_crash_log(detail):
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for base in (_exe_dir(), DATA_DIR, Path(tempfile.gettempdir())):
+        try:
+            Path(base).mkdir(parents=True, exist_ok=True)
+            path = Path(base) / ("crash-%s.log" % stamp)
+            path.write_text(detail, encoding="utf-8-sig")
+            return path
+        except Exception:
+            continue
+    return None
+
+
+def _report_fatal(detail, log_path):
+    """启动阶段就炸的情况：至少让用户看到一句话和一个日志路径。
+
+    打包成窗口程序后没有控制台，异常直接静默退出——这正是"双击没反应"的来源。
+    """
+    last = [line for line in detail.strip().splitlines() if line.strip()]
+    head = last[-1][:300] if last else u"未知错误"
+    message = u"程序没能启动：\n\n%s\n\n详细信息：%s" % (
+        head, str(log_path) if log_path else u"（日志写入失败）")
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror(u"WindowsTools 启动失败", message)
+        root.destroy()
+    except Exception:
+        try:
+            sys.stderr.write(message + "\n")
+        except Exception:
+            pass
 
 
 # 字体：界面里所有字都走这里的候选链。
@@ -2942,10 +3385,11 @@ class SearchWindow:
     业务逻辑只有一份，风格与明暗只影响配色和圆角。
     """
 
-    PLACEHOLDER = u"搜索文件正文，例如：论坛、含税单价、年度规划"
-    EMPTY_TEXT = u"输入关键词，搜索已索引文件的正文内容"
-    TIPS = (u"在结果上双击可打开文件，右键可复制完整路径。\n"
-            u"Ctrl+F 回到搜索框，Esc 清空，F5 重建选中文件夹的索引。")
+    PLACEHOLDER = u"搜索文件名、文件夹名或正文，例如：合同、2024 预算"
+    EMPTY_TEXT = u"输入关键词，搜索已索引的文件名、文件夹名和文档正文"
+    TIPS = (u"在结果上双击可打开文件；文件夹结果双击即进入该文件夹。\n"
+            u"右键可复制完整路径。Ctrl+F 回到搜索框，Esc 清空，"
+            u"F5 重建选中文件夹的索引。")
 
     MODE_OPTIONS = (("light", u""), ("dark", u""))
     MODE_ICONS = ["sun", "moon"]
@@ -2958,7 +3402,8 @@ class SearchWindow:
 
     PAGE_HEADERS = {
         "search": (u"文件检索",
-                   u"在已索引的文件夹里搜索文档正文，文件名看不出内容的也能找到"),
+                   u"在已索引的文件夹里搜文件名、文件夹名与正文，"
+                   u"各级子目录都会扫到"),
         "theme": (u"系统外观",
                   u"切换系统全局深浅色，所有应用与任务栏会立即跟随"),
         "settings": (u"设置",
@@ -3039,6 +3484,9 @@ class SearchWindow:
         self._poll_id = root.after(120, self.poll_queue)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.entry.focus_set()
+        if self.store.needs_reindex():
+            self.update_status(u"索引结构已更新：需要重建一次才能搜到文件夹名")
+            root.after(900, self._prompt_reindex)
 
     # ------------------------------------------------------------ 外壳
     def _reset_maps(self):
@@ -3510,17 +3958,19 @@ class SearchWindow:
 
     # ------------------------------------------------------------ 公共部件
     def _build_result_tree(self, table):
-        columns = ("name", "folder", "snippet")
+        columns = ("kind", "name", "folder", "snippet")
         self.tree = ttk.Treeview(table, columns=columns, show="headings",
                                  selectmode="browse", height=6)
-        self.tree.heading("name", text=u"文件名", anchor="w")
-        self.tree.heading("folder", text=u"所在文件夹", anchor="w")
+        self.tree.heading("kind", text=u"类型", anchor="w")
+        self.tree.heading("name", text=u"名称", anchor="w")
+        self.tree.heading("folder", text=u"所在位置", anchor="w")
         self.tree.heading("snippet", text=u"命中片段", anchor="w")
-        # 三列宽度之和要落在卡片内宽以内（约 560），否则片段列会被窗口边缘切掉，
+        # 四列宽度之和要落在卡片内宽以内（约 560），否则片段列会被窗口边缘切掉，
         # 右边永远看不到省略号；放不下的部分交给 stretch 吃掉
-        self.tree.column("name", width=180, minwidth=130, anchor="w", stretch=False)
-        self.tree.column("folder", width=112, minwidth=90, anchor="w", stretch=False)
-        self.tree.column("snippet", width=250, minwidth=120, anchor="w", stretch=True)
+        self.tree.column("kind", width=54, minwidth=48, anchor="w", stretch=False)
+        self.tree.column("name", width=166, minwidth=110, anchor="w", stretch=False)
+        self.tree.column("folder", width=118, minwidth=88, anchor="w", stretch=False)
+        self.tree.column("snippet", width=222, minwidth=110, anchor="w", stretch=True)
         self.tree.pack(side="left", fill="both", expand=True)
         scroll = ttk.Scrollbar(table, orient="vertical",
                                style="Slim.Vertical.TScrollbar",
@@ -3804,8 +4254,8 @@ class SearchWindow:
 
         data = self.store.stats()
         self.folder_count.configure(text=u"%d 个" % len(self.folders))
-        self.summary.configure(text=u"已索引 %d 篇文档　·　%d 个文件夹　·　%s"
-                                    % (data["documents"], data["folders"],
+        self.summary.configure(text=u"已索引 %d 篇文档　·　%d 个子文件夹　·　%s"
+                                    % (data["documents"], data["directories"],
                                        _human_size(data["db_bytes"])))
         if self.db_label is not None:
             self.db_label.configure(text=u"%d 篇文档　·　%s"
@@ -3881,8 +4331,11 @@ class SearchWindow:
             tags = ()
             if Theme.USE_ZEBRA and index % 2:
                 tags = ("odd",)
+            is_dir = item.get("is_dir")
             self.tree.insert("", "end", iid=str(index), tags=tags,
-                             values=(path.name, path.parent.name or str(path.parent),
+                             values=(u"文件夹" if is_dir else u"文件",
+                                     path.name,
+                                     path.parent.name or str(path.parent),
                                      _gui_snippet(item["snippet"])))
         if Theme.USE_ZEBRA:
             self.tree.tag_configure("odd", background=Theme.ZEBRA)
@@ -3896,8 +4349,8 @@ class SearchWindow:
             self.tree.selection_set("0")
             self.tree.focus("0")
         else:
-            self._show_empty(u"没有找到包含「%s」的文件\n换个关键词，"
-                             u"或先在左侧添加该文件夹" % query)
+            self._show_empty(u"没有找到包含「%s」的文件或文件夹\n"
+                             u"换个关键词，或先在左侧把所在文件夹加进索引" % query)
             self.result_count.configure(text=u"0 条")
             self.update_status(u"没有匹配结果")
 
@@ -3920,6 +4373,16 @@ class SearchWindow:
         self.pv_name.configure(text=path.name)
         self.pv_path.configure(text=_elide_middle(str(path), 56))
 
+        if item.get("is_dir"):
+            self.pv_text.configure(state="normal")
+            self.pv_text.delete("1.0", "end")
+            self.pv_text.insert("end", u"这是一个文件夹。")
+            self.pv_text.insert("end", u"\n\n直接包含：%s" % _dir_summary(path),
+                                "tip")
+            self.pv_text.insert("end", u"\n双击可在资源管理器中打开。", "tip")
+            self.pv_text.configure(state="disabled")
+            return
+
         self.pv_text.configure(state="normal")
         self.pv_text.delete("1.0", "end")
         for segment in re.split(r"(\[\[.*?\]\])", item["snippet"] or ""):
@@ -3936,6 +4399,8 @@ class SearchWindow:
         item = self.results[int(selection[0])]
         if not open_path(item["path"]):
             self.update_status(u"无法打开：%s" % item["path"])
+        elif item.get("is_dir"):
+            self.update_status(u"已打开文件夹：%s" % item["path"])
 
     def reveal_selected(self):
         selection = self.tree.selection()
@@ -3957,6 +4422,12 @@ class SearchWindow:
         row = self.tree.identify_row(event.y)
         if row:
             self.tree.selection_set(row)
+            is_dir = False
+            try:
+                is_dir = bool(self.results[int(row)].get("is_dir"))
+            except (IndexError, ValueError):
+                pass
+            self.menu.entryconfigure(0, label=u"打开文件夹" if is_dir else u"打开文件")
             try:
                 self.menu.tk_popup(event.x_root, event.y_root)
             finally:
@@ -3993,7 +4464,7 @@ class SearchWindow:
         self.refresh_folders()
         self._reset_results()
         self._show_empty(self.EMPTY_TEXT)
-        self.update_status(u"已移除 %d 篇文档的索引" % removed)
+        self.update_status(u"已移除 %d 个条目的索引（含子文件夹）" % removed)
 
     def start_index(self, folder):
         if self.busy:
@@ -4012,6 +4483,45 @@ class SearchWindow:
                 progress=lambda message: self.queue.put(("status", message)))
         except Exception as exc:
             self.queue.put(("status", u"索引出错：%s" % exc))
+        finally:
+            self.queue.put(("refresh", None))
+
+    # ------------------------------------------------------------ 重建旧索引
+    def _prompt_reindex(self):
+        """旧库升级之后，问一次要不要把已添加的文件夹重扫一遍。
+
+        不问就默默重建会在几万文件的目录上卡住启动；问都不问又永远搜不到名字，
+        所以给一个明确的「是 / 否」，选否就留在状态栏里提醒。
+        """
+        if self.busy or not self.folders:
+            return
+        if not self.store.needs_reindex():
+            return
+        from tkinter import messagebox
+        answer = messagebox.askyesno(
+            u"需要重建索引",
+            u"这次升级让搜索可以命中文件夹名，旧索引要重扫一遍才生效。\n\n"
+            u"现在就重建 %d 个已添加的文件夹吗？\n"
+            u"（只读取文件，不会移动或修改任何东西）" % len(self.folders))
+        if not answer:
+            self.update_status(u"索引尚未重建：点左侧「更新索引」随时开始")
+            return
+        paths = [folder["path"] for folder in self.folders]
+        self._set_busy(True)
+        self.update_status(u"正在重建索引…")
+        threading.Thread(target=self.rebuild_worker, args=(paths,),
+                         daemon=True).start()
+
+    def rebuild_worker(self, paths):
+        try:
+            for index, folder in enumerate(paths, 1):
+                self.queue.put(("status", u"重建索引 %d/%d：%s"
+                                % (index, len(paths), folder)))
+                self.store.index_folder(
+                    folder,
+                    progress=lambda message: self.queue.put(("status", message)))
+        except Exception as exc:
+            self.queue.put(("status", u"重建出错：%s" % exc))
         finally:
             self.queue.put(("refresh", None))
 
@@ -4103,7 +4613,21 @@ def main():
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
-    return run_cli(sys.argv)
+    try:
+        return run_cli(sys.argv)
+    except SystemExit:
+        raise
+    except BaseException:
+        # 窗口程序抛异常会静默退出，用户看到的就是"双击没反应"。
+        # 先落一份日志，再用对话框把最后一句话说出来。
+        detail = traceback.format_exc()
+        log_path = _write_crash_log(detail)
+        try:
+            sys.stderr.write(detail)
+        except Exception:
+            pass
+        _report_fatal(detail, log_path)
+        return 1
 
 
 if __name__ == "__main__":

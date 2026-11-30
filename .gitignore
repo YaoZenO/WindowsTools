@@ -29,10 +29,15 @@ release/
 *.xwd
 *.log
 
-# 运行期数据（索引库、界面偏好）
+# 运行期数据（索引库、界面偏好、自检报告）
 index.db
 index.db-journal
 settings.json
+诊断报告.txt
+启动失败.log
+
+# 草稿目录（临时解压、试跑产物）
+_scratch/
 
 # 系统杂项
 Thumbs.db

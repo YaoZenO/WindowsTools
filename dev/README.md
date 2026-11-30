@@ -5,6 +5,7 @@
 | 文件 | 用途 |
 | --- | --- |
 | `Dockerfile` | 造一个带 tkinter、Xvfb、中文字体的 Debian 镜像，用来在没有桌面的 Linux 上跑界面 |
+| `test_search.py` | 索引与检索回归：仅子目录、多层嵌套、文件/文件夹同名关键词、幂等与失效清理、旧库升级等 10 个场景，不启动界面 |
 | `verify_ui.py` | 界面回归：明暗切换（含分帧重建）、切换持久化、检索、预览、忙碌态、最小尺寸 |
 | `verify_system_theme.py` | 系统深浅色按钮的回归（容器里没有注册表，用桩代替） |
 | `gui_shot.py` + `shot.sh` | 在容器里渲染并截图（Xvfb + xwd） |
@@ -28,6 +29,13 @@ docker exec wt bash /repo/dev/shot.sh
 
 两个验证脚本都靠 `Path(__file__)` 定位仓库，不写死路径；跑之前要先有索引，
 `verify_ui.py` 里的检索词是「文档」，要保证 `file-search/samples` 已建过索引。
+
+`test_search.py` 不需要任何准备，它在临时目录里造目录树、自己建库：
+
+```bash
+python dev/test_search.py
+.buildenv38/Scripts/python.exe dev/test_search.py   # 顺便确认 3.8 下也能跑
+```
 
 ## Windows 真机截图
 

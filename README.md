@@ -20,12 +20,15 @@
 
 ## 平台支持
 
-| 平台 | 全文检索 | 深浅色切换 | 验证状态 |
+| 平台 | 检索 | 深浅色切换 | 验证状态 |
 | --- | --- | --- | --- |
 | Windows 10 / 11 | ✅ | ✅ | 已验证 |
-| Windows 7 SP1 32 位 | ✅ | 不支持（该系统无全局深浅色） | 已验证：Hyper-V 真机全流程测试，需先装 [KB2533623](https://github.com/YaoZenO/WindowsTools/releases/download/v0.1.0/Windows6.1-KB2533623-x86.msu) |
+| Windows 7 SP1 32 位 | ✅ | 不支持（该系统无全局深浅色） | 已验证：Hyper-V 真机全流程测试，需先装 [KB2533623](https://github.com/YaoZenO/WindowsTools/releases/download/v0.1.0/Windows6.1-KB2533623-x86.msu) 与 KB2999226 |
 | macOS 10.14+ | ✅ | ✅（改写 `AppleInterfaceStyle`） | CI 构建并冒烟启动；AppleInterfaceStyle 改写逻辑未在实机深度验证 |
 | Linux（银河麒麟 / 中标麒麟 / UOS / Ubuntu） | ✅ | 不支持 | CI 在 Ubuntu 20.04 容器构建并冒烟启动；麒麟实机的双击 `.sh` 行为、系统中文字体名未验证 |
+
+检索范围：文件名、文件夹名、文件正文三处同时匹配。选中目录后递归遍历所有层级子目录，
+子文件夹本身也会进索引——只放了子文件夹、没有可读文档的目录，同样能按文件夹名搜到。
 
 已知限制：扫描件 PDF 暂不支持 OCR，只提取文字层。
 
@@ -45,7 +48,11 @@
 
 发行版已内置运行环境，不需要另装 Python。Linux 包基于 Ubuntu 20.04（glibc 2.31）构建，兼容麒麟 V10 / UOS 等较老发行版；更新的发行版可直接使用。macOS / Linux 包由 GitHub Actions 在真实系统上构建并通过启动冒烟测试。
 
-**Windows 7 专用说明**：需要 SP1 且先安装 KB2533623（微软官方补丁，Release 附件已提供 `Windows6.1-KB2533623-x86.msu`，双击安装后重启一次）。没装该补丁会报「DLL load failed … 参数不正确」。
+**便携版怎么用**：下载 `.zip` 后**整个解压**到一个有写权限的目录，双击 `WindowsTools.exe` 即可，不要只把 exe 拖出来（运行库在 `_internal\` 里，两者必须在一起），也不要在压缩软件里直接双击。包内自带 `使用说明.txt`；打不开时双击 `诊断.bat`，会生成 `诊断报告.txt`（含依赖版本、目录可写性、索引库位置），把这份文件发出来就能定位问题。索引库写在同目录的 `data\`，该目录不可写（例如放在 Program Files 或只读 U 盘）时自动改用用户数据目录。
+
+每个便携包在打包脚本里都做过「解压 → 跑自检 → 跑界面自检」的往返验证，组件缺失会让打包直接失败，不会发出去。
+
+**Windows 7 专用说明**：需要 SP1，并先装两个微软官方补丁，装完重启一次：KB2533623（缺它报「DLL load failed … 参数不正确」，Release 附件已提供 `Windows6.1-KB2533623-x86.msu`）、KB2999226（通用 C 运行库，缺它报缺少 `api-ms-win-crt-*.dll`）。Win7 只能用 32 位包，混用会报「不是有效的 Win32 应用程序」。
 
 **方式二：从源码运行（所有平台）**
 
@@ -59,12 +66,12 @@ git clone https://github.com/YaoZenO/WindowsTools.git
 
 | 工具 | 用途 | 位置 |
 | --- | --- | --- |
-| **file-search** 本地全文检索 | 检索文件名里看不出、正文里却有的内容（Word / Excel / PPT / PDF / WPS / 纯文本） | `file-search/` |
+| **file-search** 本地检索 | 按文件名、文件夹名、正文检索（Word / Excel / PPT / PDF / WPS / 纯文本），递归所有子目录 | `file-search/` |
 | **theme-switcher** 深浅色切换 | 一键切换 Windows 浅色 / 深色，已并入工具箱的「系统外观」页，桌面快捷方式仍可用 | `theme-switcher/` |
 
 ## 快速上手
 
-### 全文检索
+### 检索
 
 Windows 双击 `file-search\启动检索.vbs`，Linux 双击 `file-search/启动检索.sh`。
 
@@ -72,9 +79,9 @@ Windows 双击 `file-search\启动检索.vbs`，Linux 双击 `file-search/启动
 
 首次使用：
 
-1. 在文件检索页左栏点「添加文件夹」，选一个目录，程序会立刻建索引。
-2. 以后点「更新索引」，只处理新增和改动过的文件。
-3. 搜索框输入关键词，回车出结果。选中结果可在下方预览完整片段，双击直接打开文件。
+1. 在文件检索页左栏点「添加文件夹」，选一个目录，程序会立刻建索引（含所有层级子目录）。
+2. 以后点「更新索引」，只处理新增和改动过的文件，并清掉已删除的条目。
+3. 搜索框输入关键词，回车出结果。结果表第一列标明类型：文件夹结果双击直接进入该文件夹，文件结果双击打开文件；选中后可预览片段。
 
 命令行用法（需先 `cd file-search`）：
 
@@ -82,11 +89,12 @@ Windows 双击 `file-search\启动检索.vbs`，Linux 双击 `file-search/启动
 python ftsearch.py index D:\资料 E:\文档
 python ftsearch.py search 论坛
 python ftsearch.py stats
+python ftsearch.py doctor         环境自检，打不开时先跑这个
 ```
 
-索引库位置：Windows `%LOCALAPPDATA%\FileSearch\index.db`，Linux `~/.local/share/FileSearch/index.db`。
+索引库位置：便携版在同目录 `data\`，源码运行在 Windows `%LOCALAPPDATA%\FileSearch\index.db`、Linux `~/.local/share/FileSearch/index.db`。
 
-遇到问题可运行环境自检：`file-search\体检.bat`（Linux 用 `体检.sh`）。
+遇到问题可运行环境自检：`file-search\体检.bat`（Linux 用 `体检.sh`），或 `python ftsearch.py doctor`。
 
 ### 深浅色切换
 
@@ -109,7 +117,7 @@ powershell -File theme-switcher\ThemeSwitch.ps1 -Mode light|dark|status
 
 ```
 WindowsTools/
-├─ file-search/               全文检索
+├─ file-search/               本地检索
 │  ├─ ftsearch.py             主程序（命令行 + 图形界面）
 │  ├─ 启动检索.vbs / .sh       双击启动（Windows 无控制台窗口 / Linux）
 │  ├─ 体检.bat / .sh           环境自检
@@ -120,7 +128,7 @@ WindowsTools/
 │  ├─ ThemeSwitch.ps1         切换引擎
 │  ├─ 切换深浅色.vbs           双击切换
 │  └─ 创建桌面快捷方式.ps1      生成快捷方式并绑定 Ctrl+Alt+T
-├─ install/                   Inno Setup 安装脚本
+├─ install/                   Inno Setup 安装脚本 + 绿色包打包校验脚本
 ├─ .github/workflows/         CI：macOS（双架构 dmg）/ Linux（deb + tar.gz）构建、冒烟测试并自动挂 Release
 ├─ dev/                       回归脚本、截图脚本与设计笔记
 └─ docs/screenshots/          README 用的截图
@@ -135,6 +143,21 @@ WindowsTools/
 - 支持 `.doc`、`.xls`、`.ppt`、`.wps`、`.et`、`.dps` 等老格式，不需要安装 Office。
 - 界面是 tkinter + ttk。加工具只需在 `SearchWindow.PAGES` 登记一项，并写一个 `_build_xxx_page`。
 - 改完界面先跑 `dev/` 下的 `verify_ui.py` 和 `verify_system_theme.py`，再截图确认。设置 `WT_HIDDEN=1` 时窗口全透明，不占桌面。
+- 改了索引或检索逻辑，先跑 `python dev/test_search.py`（30 秒内跑完，不碰真实索引库）。
+
+打 Windows 发行版的完整流程：
+
+```
+.buildenv/Scripts/python.exe -m PyInstaller --noconfirm --distpath dist --workpath build/pyi build/WindowsTools.spec
+.buildenv38/Scripts/python.exe -m PyInstaller --noconfirm --distpath dist-win7 --workpath build/pyi38 build/WindowsTools.spec
+python install/package_portable.py --dist dist/WindowsTools --variant win10-11
+python install/package_portable.py --dist dist-win7/WindowsTools --variant win7
+tools/innosetup/ISCC.exe install/windows-tools.iss
+tools/innosetup/ISCC.exe install/windows-tools-win7.iss
+```
+
+`package_portable.py` 会校验组件、内置使用说明与诊断脚本、跑一遍 doctor 与 selftest，
+再把成品 zip 解到临时目录复跑一次；任何一步不过就中止，不会留下半成品包。
 
 更多内容：
 
