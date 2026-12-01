@@ -38,7 +38,7 @@ import zlib
 from pathlib import Path
 
 APP_TITLE = "本地全文检索"
-APP_VERSION = "0.1"
+APP_VERSION = "0.1.1"
 SCHEMA_VERSION = "3"
 
 KIND_FILE = "file"

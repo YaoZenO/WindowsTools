@@ -74,7 +74,7 @@ jobs:
           cp -a dist/WindowsTools/. debroot/opt/windowstools/
           cat > debroot/DEBIAN/control <<'CTL'
           Package: windowstools
-          Version: 0.1
+          Version: 0.1.1
           Section: utils
           Priority: optional
           Architecture: amd64
@@ -97,24 +97,24 @@ jobs:
           Icon=windowstools
           Categories=Utility;FileTools;
           DESK
-          dpkg-deb --build --root-owner-group debroot WindowsTools-0.1-linux-amd64.deb
+          dpkg-deb --build --root-owner-group debroot WindowsTools-0.1.1-linux-amd64.deb
 
       - name: Package portable tarball
         run: |
-          tar -czf WindowsTools-0.1-linux-portable.tar.gz -C dist WindowsTools
+          tar -czf WindowsTools-0.1.1-linux-portable.tar.gz -C dist WindowsTools
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: linux
           path: |
-            WindowsTools-0.1-linux-amd64.deb
-            WindowsTools-0.1-linux-portable.tar.gz
+            WindowsTools-0.1.1-linux-amd64.deb
+            WindowsTools-0.1.1-linux-portable.tar.gz
 
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            WindowsTools-0.1-linux-amd64.deb
-            WindowsTools-0.1-linux-portable.tar.gz
+            WindowsTools-0.1.1-linux-amd64.deb
+            WindowsTools-0.1.1-linux-portable.tar.gz

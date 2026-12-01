@@ -2,7 +2,7 @@
 ; 用 Inno Setup 6 编译：iscc install\windows-tools.iss
 
 #define MyAppName "WindowsTools"
-#define MyAppVersion "0.1"
+#define MyAppVersion "0.1.1"
 #define MyAppExeName "WindowsTools.exe"
 
 [Setup]

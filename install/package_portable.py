@@ -253,7 +253,7 @@ def main():
     parser.add_argument("--dist", required=True, help="PyInstaller 产物目录")
     parser.add_argument("--variant", required=True,
                         choices=("win10-11", "win7"), help="目标平台")
-    parser.add_argument("--version", default="0.1", help="版本号")
+    parser.add_argument("--version", default="0.1.1", help="版本号")
     parser.add_argument("--outdir", default=str(ROOT / "release"))
     parser.add_argument("--skip-verify", action="store_true",
                         help="跳过试跑（只建议在无法运行 Windows 程序的机器上用）")

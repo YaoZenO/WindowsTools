@@ -23,7 +23,7 @@
 | 平台 | 检索 | 深浅色切换 | 验证状态 |
 | --- | --- | --- | --- |
 | Windows 10 / 11 | ✅ | ✅ | 已验证 |
-| Windows 7 SP1 32 位 | ✅ | 不支持（该系统无全局深浅色） | 已验证：Hyper-V 真机全流程测试，需先装 [KB2533623](https://github.com/YaoZenO/WindowsTools/releases/download/v0.1.0/Windows6.1-KB2533623-x86.msu) 与 KB2999226 |
+| Windows 7 SP1 32 位 | ✅ | 不支持（该系统无全局深浅色） | 已验证：Hyper-V 真机全流程测试，需先装 [KB2533623](https://github.com/YaoZenO/WindowsTools/releases/download/v0.1.1/Windows6.1-KB2533623-x86.msu) 与 KB2999226 |
 | macOS 10.14+ | ✅ | ✅（改写 `AppleInterfaceStyle`） | CI 构建并冒烟启动；AppleInterfaceStyle 改写逻辑未在实机深度验证 |
 | Linux（银河麒麟 / 中标麒麟 / UOS / Ubuntu） | ✅ | 不支持 | CI 在 Ubuntu 20.04 容器构建并冒烟启动；麒麟实机的双击 `.sh` 行为、系统中文字体名未验证 |
 
@@ -40,11 +40,11 @@
 
 | 系统 | 选哪个文件 |
 | --- | --- |
-| Windows 10 / 11 | `WindowsTools-0.1-win10-11-setup.exe`（安装版）或 `WindowsTools-0.1-win10-11-portable.zip`（便携版，解压即用） |
-| Windows 7 SP1 32 位 | `WindowsTools-Win7-0.1-setup.exe` 或 `WindowsTools-0.1-win7-portable.zip` |
-| macOS（Apple Silicon） | `WindowsTools-0.1-macos-arm64.dmg` |
-| macOS（Intel） | `WindowsTools-0.1-macos-x64.dmg` |
-| Linux（Debian 系 / 银河麒麟 V10 / UOS） | `WindowsTools-0.1-linux-amd64.deb` 或 `WindowsTools-0.1-linux-portable.tar.gz` |
+| Windows 10 / 11 | `WindowsTools-0.1.1-win10-11-setup.exe`（安装版）或 `WindowsTools-0.1.1-win10-11-portable.zip`（便携版，解压即用） |
+| Windows 7 SP1 32 位 | `WindowsTools-Win7-0.1.1-setup.exe` 或 `WindowsTools-0.1.1-win7-portable.zip` |
+| macOS（Apple Silicon） | `WindowsTools-0.1.1-macos-arm64.dmg` |
+| macOS（Intel） | `WindowsTools-0.1.1-macos-x64.dmg` |
+| Linux（Debian 系 / 银河麒麟 V10 / UOS） | `WindowsTools-0.1.1-linux-amd64.deb` 或 `WindowsTools-0.1.1-linux-portable.tar.gz` |
 
 发行版已内置运行环境，不需要另装 Python。Linux 包基于 Ubuntu 20.04（glibc 2.31）构建，兼容麒麟 V10 / UOS 等较老发行版；更新的发行版可直接使用。macOS / Linux 包由 GitHub Actions 在真实系统上构建并通过启动冒烟测试。
 
