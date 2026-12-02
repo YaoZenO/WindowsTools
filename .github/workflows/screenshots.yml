@@ -1,0 +1,122 @@
+name: screenshots
+
+# 只做一件事：在真实 Linux / macOS 上把界面渲染出来截图，方便核对各平台排版。
+# 与发版流程完全分开，失败不影响 Release。
+
+on:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk xvfb imagemagick xdotool fonts-noto-cjk
+
+      - name: Prepare sample tree
+        run: |
+          python3 - <<'PY'
+          import os
+          base = os.path.expanduser("~/samples")
+          files = {
+              "2026年度规划.md": "本年度重点是把索引服务的覆盖率提上来。\n",
+              "会议纪要-11月.txt": "讨论文档归档流程。\n",
+              "客户资料/2026预算/报价单.txt": "设备采购与差旅费合计。\n",
+              "客户资料/2026预算/往来邮件.md": "关于预算调整的往来邮件。\n",
+              "客户资料/出差/2026/报销单.txt": "交通与住宿，附行程单。\n",
+              "内部制度/合同模板/服务合同.txt": "甲乙双方就文档整理服务达成约定。\n",
+          }
+          for rel, text in files.items():
+              p = os.path.join(base, rel)
+              os.makedirs(os.path.dirname(p), exist_ok=True)
+              open(p, "w", encoding="utf-8").write(text)
+          print("samples ready")
+          PY
+
+      - name: Index samples
+        run: |
+          cd file-search
+          python3 ftsearch.py index ~/samples
+
+      - name: Launch and capture
+        run: |
+          mkdir -p shots
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1280x820x24 &
+          sleep 3
+          cd file-search
+          python3 ftsearch.py &
+          APP_PID=$!
+          sleep 10
+          # 搜索框启动时就有焦点，直接打字再回车
+          xdotool type --delay 80 "预算"
+          sleep 1
+          xdotool key Return
+          sleep 2
+          import -window root ../shots/linux-search.png
+          echo "captured"
+          kill $APP_PID || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shot-linux
+          path: shots/linux-search.png
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install build deps
+        run: |
+          pip install --upgrade pip
+          pip install pyinstaller pillow
+
+      - name: Build .app
+        run: |
+          pyinstaller --noconfirm --clean --windowed \
+            --name WindowsTools \
+            --hidden-import ipaddress --hidden-import secrets \
+            --add-data "file-search/lib:lib" \
+            --paths file-search --paths file-search/lib \
+            --distpath dist --workpath build/pyi \
+            file-search/ftsearch.py
+
+      - name: Prepare samples and index
+        run: |
+          python3 - <<'PY'
+          import os
+          base = os.path.expanduser("~/samples")
+          files = {
+              "2026年度规划.md": "本年度重点是把索引服务的覆盖率提上来。\n",
+              "客户资料/2026预算/报价单.txt": "设备采购与差旅费合计。\n",
+              "客户资料/2026预算/往来邮件.md": "关于预算调整的往来邮件。\n",
+              "客户资料/出差/2026/报销单.txt": "交通与住宿，附行程单。\n",
+          }
+          for rel, text in files.items():
+              p = os.path.join(base, rel)
+              os.makedirs(os.path.dirname(p), exist_ok=True)
+              open(p, "w", encoding="utf-8").write(text)
+          PY
+          ./dist/WindowsTools.app/Contents/MacOS/WindowsTools index ~/samples || true
+
+      - name: Launch and capture
+        run: |
+          mkdir -p shots
+          open dist/WindowsTools.app
+          sleep 12
+          screencapture -x shots/macos-desktop.png || true
+          ls -l shots
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shot-macos
+          path: shots/*.png

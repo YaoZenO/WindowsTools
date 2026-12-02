@@ -145,6 +145,20 @@ def main():
     for name, text in docs.items():
         (sample_docs / name).write_text(text, encoding="utf-8")
 
+    # 再铺一棵只有子文件夹的目录树：检索页要拍出"文件夹也是结果"这一列，
+    # 光有平铺文件的话截图里看不出类型列到底在标什么
+    nested = {
+        "客户资料/2026预算/报价单.txt": "设备采购与差旅费合计。\n",
+        "客户资料/2026预算/往来邮件.md": "关于预算调整的往来邮件。\n",
+        "客户资料/出差/2026/报销单.txt": "交通与住宿，附行程单。\n",
+        "客户资料/出差/2026/总结.md": "本次出差走访了三家客户。\n",
+        "内部制度/合同模板/服务合同.txt": "甲乙双方就文档整理服务达成如下约定。\n",
+    }
+    for rel, text in nested.items():
+        target = sample_docs / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
     store = ftsearch.Store()
     for folder in (REPO / "file-search" / "samples", sample_docs):
         store.index_folder(folder)
@@ -210,6 +224,8 @@ def main():
 
     shoot("win-search-light", "search", "light", u"文档")
     shoot("win-search-dark", "search", "dark", u"文档")
+    shoot("win-search-folders", "search", "light", u"预算")
+    shoot("win-search-folders-dark", "search", "dark", u"预算")
     shoot("win-search-empty", "search", "light", "")
     shoot("win-theme-light", "theme", "light")
     shoot("win-theme-dark", "theme", "dark")
