@@ -33,8 +33,10 @@ jobs:
           python3 -m PyInstaller --noconfirm --clean --windowed \
             --name WindowsTools \
             --hidden-import ipaddress \
+            --hidden-import secrets \
             --add-data "file-search/lib:lib" \
             --paths file-search \
+            --paths file-search/lib \
             --distpath dist --workpath build/pyi \
             file-search/ftsearch.py
 
@@ -64,6 +66,16 @@ jobs:
             echo "smoke FAILED: process exited early"
             exit 1
           fi
+
+      # 依赖有没有真的打进包里，只有跑起来才知道。以前 lib/ 是 datas，
+      # PyInstaller 静态分析看不到 import pypdf，它依赖的 secrets 就不会被收集，
+      # 结果 PDF 检索在成品包里静默失效、界面毫无提示。这里直接拿 doctor 的结论卡一道。
+      - name: Self-check (doctor)
+        run: |
+          ./dist/WindowsTools/WindowsTools doctor || true
+          cat "dist/WindowsTools/诊断报告.txt"
+          grep -q "结论：各项检查通过" "dist/WindowsTools/诊断报告.txt"
+          grep -q "pypdf（PDF）：已加载" "dist/WindowsTools/诊断报告.txt"
 
       - name: Package .deb
         run: |

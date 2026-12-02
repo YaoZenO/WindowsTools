@@ -57,9 +57,11 @@ jobs:
           pyinstaller --noconfirm --clean --windowed \
             --name WindowsTools \
             --hidden-import ipaddress \
+            --hidden-import secrets \
             --icon build/app.icns \
             --add-data "file-search/lib:lib" \
             --paths file-search \
+            --paths file-search/lib \
             --distpath dist --workpath build/pyi \
             file-search/ftsearch.py
 
@@ -89,6 +91,14 @@ jobs:
             echo "smoke FAILED: process exited early"
             exit 1
           fi
+
+      - name: Self-check (doctor)
+        run: |
+          ./dist/WindowsTools.app/Contents/MacOS/WindowsTools doctor || true
+          REPORT="dist/WindowsTools.app/Contents/MacOS/诊断报告.txt"
+          cat "$REPORT"
+          grep -q "结论：各项检查通过" "$REPORT"
+          grep -q "pypdf（PDF）：已加载" "$REPORT"
 
       - name: Create DMG
         run: |
