@@ -14,9 +14,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14        # Apple Silicon
+          # macos-13 / macos-14 这两个镜像都被 GitHub 下线了（13 是 2025-12-04 退役），
+          # 用它们作业会一直排队、24 小时后被自动取消，看起来像"卡在队列里"。
+          - os: macos-latest    # Apple Silicon
             arch: arm64
-          - os: macos-13        # Intel
+          - os: macos-15-intel  # Intel（原 macos-13 的替代标签）
             arch: x64
     runs-on: ${{ matrix.os }}
     steps:
