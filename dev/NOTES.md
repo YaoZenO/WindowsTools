@@ -70,7 +70,7 @@
 发布出去的 zip 至少要过四道关，任何一道没过，用户看到的都是沉默失败：
 
 1. **运行库没跟着 exe 走**。PyInstaller 6 把 exe 之外的东西放进 `_internal/`，
-   用户只把 `WindowsTools.exe` 拖出来就必然启动失败。现在包里附 `使用说明.txt` 明说这件事。
+   用户只把 `yytools.exe` 拖出来就必然启动失败。现在包里附 `使用说明.txt` 明说这件事。
 2. **数据目录不可写**。绿色版把库写在 `data/`，解压到 Program Files、只读 U 盘、网络盘时
    建不了 `index.db`，旧版直接抛 `sqlite3.OperationalError` 然后静默退出（窗口程序没有控制台）。
    现在 `_default_data_dir()` 真的要往目录里写一个探针文件，写不进去就按

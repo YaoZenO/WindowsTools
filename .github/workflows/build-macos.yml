@@ -55,7 +55,7 @@ jobs:
       - name: Build .app
         run: |
           pyinstaller --noconfirm --clean --windowed \
-            --name WindowsTools \
+            --name yytools \
             --hidden-import ipaddress \
             --hidden-import secrets \
             --icon build/app.icns \
@@ -81,7 +81,7 @@ jobs:
 
       - name: Smoke test (launch and stay alive)
         run: |
-          ./dist/WindowsTools.app/Contents/MacOS/WindowsTools &
+          ./dist/yytools.app/Contents/MacOS/yytools &
           APP_PID=$!
           sleep 12
           if kill -0 $APP_PID 2>/dev/null; then
@@ -94,27 +94,27 @@ jobs:
 
       - name: Self-check (doctor)
         run: |
-          ./dist/WindowsTools.app/Contents/MacOS/WindowsTools doctor || true
-          REPORT="dist/WindowsTools.app/Contents/MacOS/诊断报告.txt"
+          ./dist/yytools.app/Contents/MacOS/yytools doctor || true
+          REPORT="dist/yytools.app/Contents/MacOS/诊断报告.txt"
           cat "$REPORT"
           grep -q "结论：各项检查通过" "$REPORT"
           grep -q "pypdf（PDF）：已加载" "$REPORT"
 
       - name: Create DMG
         run: |
-          hdiutil create -volname WindowsTools \
-            -srcfolder dist/WindowsTools.app \
+          hdiutil create -volname yytools \
+            -srcfolder dist/yytools.app \
             -ov -format UDZO \
-            "WindowsTools-0.1.1-macos-${{ matrix.arch }}.dmg"
+            "yytools-0.1.1-macos-${{ matrix.arch }}.dmg"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: macos-${{ matrix.arch }}
-          path: WindowsTools-0.1.1-macos-${{ matrix.arch }}.dmg
+          path: yytools-0.1.1-macos-${{ matrix.arch }}.dmg
 
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: WindowsTools-0.1.1-macos-${{ matrix.arch }}.dmg
+          files: yytools-0.1.1-macos-${{ matrix.arch }}.dmg

@@ -124,7 +124,7 @@ def main():
         size = sys.argv[sys.argv.index("--size") + 1]
 
     # 真机没有可写的隔离配置，就把界面偏好与索引库都指到临时目录，
-    # 绝不能落到 %LOCALAPPDATA%\FileSearch 里去动真实数据
+    # 绝不能落到 %LOCALAPPDATA%\yytools 里去动真实数据
     import tempfile
     tmp = Path(tempfile.mkdtemp(prefix="wt-shot-"))
     ftsearch.DATA_DIR = tmp

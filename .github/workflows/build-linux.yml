@@ -31,7 +31,7 @@ jobs:
       - name: Build onedir
         run: |
           python3 -m PyInstaller --noconfirm --clean --windowed \
-            --name WindowsTools \
+            --name yytools \
             --hidden-import ipaddress \
             --hidden-import secrets \
             --add-data "file-search/lib:lib" \
@@ -56,7 +56,7 @@ jobs:
 
       - name: Smoke test under Xvfb
         run: |
-          xvfb-run -a ./dist/WindowsTools/WindowsTools &
+          xvfb-run -a ./dist/yytools/yytools &
           APP_PID=$!
           sleep 12
           if kill -0 $APP_PID 2>/dev/null; then
@@ -72,10 +72,10 @@ jobs:
       # 结果 PDF 检索在成品包里静默失效、界面毫无提示。这里直接拿 doctor 的结论卡一道。
       - name: Self-check (doctor)
         run: |
-          ./dist/WindowsTools/WindowsTools doctor || true
-          cat "dist/WindowsTools/诊断报告.txt"
-          grep -q "结论：各项检查通过" "dist/WindowsTools/诊断报告.txt"
-          grep -q "pypdf（PDF）：已加载" "dist/WindowsTools/诊断报告.txt"
+          ./dist/yytools/yytools doctor || true
+          cat "dist/yytools/诊断报告.txt"
+          grep -q "结论：各项检查通过" "dist/yytools/诊断报告.txt"
+          grep -q "pypdf（PDF）：已加载" "dist/yytools/诊断报告.txt"
 
       - name: Package .deb
         run: |
@@ -83,7 +83,7 @@ jobs:
           rm -rf debroot
           mkdir -p debroot/DEBIAN debroot/opt/windowstools \
                    debroot/usr/share/applications debroot/usr/share/icons/hicolor/256x256/apps
-          cp -a dist/WindowsTools/. debroot/opt/windowstools/
+          cp -a dist/yytools/. debroot/opt/windowstools/
           cat > debroot/DEBIAN/control <<'CTL'
           Package: windowstools
           Version: 0.1.1
@@ -103,30 +103,30 @@ jobs:
           cat > debroot/usr/share/applications/windowstools.desktop <<'DESK'
           [Desktop Entry]
           Type=Application
-          Name=WindowsTools
+          Name=yytools
           Comment=Local document full-text search
-          Exec=/opt/windowstools/WindowsTools
+          Exec=/opt/windowstools/yytools
           Icon=windowstools
           Categories=Utility;FileTools;
           DESK
-          dpkg-deb --build --root-owner-group debroot WindowsTools-0.1.1-linux-amd64.deb
+          dpkg-deb --build --root-owner-group debroot yytools-0.1.1-linux-amd64.deb
 
       - name: Package portable tarball
         run: |
-          tar -czf WindowsTools-0.1.1-linux-portable.tar.gz -C dist WindowsTools
+          tar -czf yytools-0.1.1-linux-portable.tar.gz -C dist yytools
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: linux
           path: |
-            WindowsTools-0.1.1-linux-amd64.deb
-            WindowsTools-0.1.1-linux-portable.tar.gz
+            yytools-0.1.1-linux-amd64.deb
+            yytools-0.1.1-linux-portable.tar.gz
 
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            WindowsTools-0.1.1-linux-amd64.deb
-            WindowsTools-0.1.1-linux-portable.tar.gz
+            yytools-0.1.1-linux-amd64.deb
+            yytools-0.1.1-linux-portable.tar.gz

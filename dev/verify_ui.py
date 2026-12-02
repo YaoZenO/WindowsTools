@@ -81,7 +81,7 @@ check("点导航能切到外观页",
 check("外观页有两张预览片", len(win.tiles) == 2, sorted(win.tiles))
 check("外观页不再重复放窗口明暗开关",
       not hasattr(win, "seg_page_mode"))
-check("切页后检索页隐藏", not win.pages["search"].winfo_ismapped())
+check("切页后检索页退到后面", win.visible_page() == "theme")
 check("导航高亮跟随",
       win.nav_items["theme"].active and not win.nav_items["search"].active)
 
