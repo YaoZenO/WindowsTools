@@ -99,3 +99,14 @@
   `workflow_dispatch` 在 main 上试跑确认两个作业都能拿到 runner。
 - 另一个坑：下载 Actions artifacts 时接口会 302 到 Azure Blob 的签名地址，
   跟随时若把 `Authorization` 头一起带过去会得到 401。需要一个重定向处理器把该头摘掉。
+
+## 图标：SVG 交给浏览器栅格化，运行时按主题重染
+
+- Tk 不认 SVG。`dev/build_icons.py` 用 Edge 无头模式把 `file-search/assets/svg/*.svg`
+  渲染成 96×96 的白色字形 PNG（透明底），存进 `assets/icons/`。比手写路径解析靠谱得多。
+- 运行时 `_asset_icon()` 自己解 PNG（RGBA、非交错），按目标尺寸做面积平均降采样，
+  再用 alpha 和主题色/底色重新合成——所以同一个 PNG 能在浅色、深色、悬停、选中四种状态
+  下都用，不必为每个颜色预渲染一张图。
+- 别名表 `ASSET_ALIASES` 把界面里的图标名映射到资源名；资源缺失时自动退回原来的矢量画法，
+  换图标不需要改控件代码。
+- 自带颜色的图标（系统外观那两张日夜图）走 `tint=False`：只降采样、不改色。

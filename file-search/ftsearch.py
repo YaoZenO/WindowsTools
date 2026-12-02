@@ -2438,15 +2438,16 @@ class RoundButton(_BASE_CANVAS):
             gap = 8
             text_width = self._font.measure(self.text)
             start = (self._width - (icon_size + gap + text_width)) / 2.0
-            _draw_icon(self, self.icon, start,
-                       (self._height - icon_size) / 2.0 + sink,
-                       icon_size, fg, 1.4, bg=fill)
+            _draw_named_icon(self, self.icon, start,
+                             (self._height - icon_size) / 2.0 + sink,
+                             icon_size, fg, 1.4, bg=fill)
             self.create_text(start + icon_size + gap,
                              self._height / 2.0 + sink,
                              text=self.text, fill=fg, font=self._font, anchor="w")
         elif self.icon:
-            _draw_icon(self, self.icon, (self._width - 16) / 2.0,
-                       (self._height - 16) / 2.0 + sink, 16, fg, 1.5, bg=fill)
+            _draw_named_icon(self, self.icon, (self._width - 16) / 2.0,
+                             (self._height - 16) / 2.0 + sink, 16, fg, 1.5,
+                             bg=fill)
         else:
             self.create_text(self._width / 2.0, self._height / 2.0 + sink,
                              text=self.text, fill=fg, font=self._font)
@@ -2579,9 +2580,9 @@ class Segmented(_BASE_CANVAS):
                 else:
                     color = Theme.MUTED
                 size = 16
-                _draw_icon(self, icon, center - size / 2.0,
-                           (height - size) / 2.0, size, color, 1.5,
-                           bg=Theme.SEG_ON if active else Theme.SEG_BG)
+                _draw_named_icon(self, icon, center - size / 2.0,
+                                 (height - size) / 2.0, size, color, 1.5,
+                                 bg=Theme.SEG_ON if active else Theme.SEG_BG)
             else:
                 color = Theme.SEG_ON_FG if active else Theme.MUTED
                 self.create_text(center, height / 2.0, text=label, fill=color,
@@ -2714,6 +2715,166 @@ def _icon_primitives(name, size, width):
     return prims
 
 
+ASSET_DIR = BASE_DIR / "assets" / "icons"
+_ASSET_CACHE = {}
+_ASSET_PHOTO_CACHE = {}
+
+
+def _decode_png(data):
+    """解一张 RGBA8 的 PNG，返回 (宽, 高, bytearray)。
+
+    Tk 能直接读 PNG，但读进来之后拿不到逐像素的 alpha——图标要按主题色重染，
+    必须自己拆开看。这里只处理 Edge 截出来的那种：8 位、RGBA、非交错。
+    """
+    import struct
+    import zlib
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    pos, width, height, depth, ctype = 8, 0, 0, 0, 0
+    idat = bytearray()
+    while pos < len(data):
+        length = struct.unpack(">I", data[pos:pos + 4])[0]
+        chunk = data[pos + 4:pos + 8]
+        payload = data[pos + 8:pos + 8 + length]
+        if chunk == b"IHDR":
+            width, height = struct.unpack(">II", payload[:8])
+            depth, ctype = payload[8], payload[9]
+        elif chunk == b"IDAT":
+            idat.extend(payload)
+        elif chunk == b"IEND":
+            break
+        pos += 12 + length
+    if depth != 8 or ctype not in (6, 4):
+        return None
+    try:
+        raw = zlib.decompress(bytes(idat))
+    except Exception:
+        return None
+    bpp = 4 if ctype == 6 else 2
+    stride = width * bpp
+    out = bytearray(stride * height)
+    prev = bytearray(stride)
+    pos = 0
+
+    def paeth(a, b, c):
+        p = a + b - c
+        pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+        if pa <= pb and pa <= pc:
+            return a
+        return b if pb <= pc else c
+
+    for y in range(height):
+        if pos >= len(raw):
+            break
+        mode = raw[pos]
+        pos += 1
+        line = bytearray(raw[pos:pos + stride])
+        pos += stride
+        if mode == 1:
+            for i in range(bpp, stride):
+                line[i] = (line[i] + line[i - bpp]) & 0xFF
+        elif mode == 2:
+            for i in range(stride):
+                line[i] = (line[i] + prev[i]) & 0xFF
+        elif mode == 3:
+            for i in range(stride):
+                left = line[i - bpp] if i >= bpp else 0
+                line[i] = (line[i] + ((left + prev[i]) >> 1)) & 0xFF
+        elif mode == 4:
+            for i in range(stride):
+                left = line[i - bpp] if i >= bpp else 0
+                upleft = prev[i - bpp] if i >= bpp else 0
+                line[i] = (line[i] + paeth(left, prev[i], upleft)) & 0xFF
+        out[y * stride:(y + 1) * stride] = line
+        prev = line
+    if ctype == 4:  # 只有灰度+alpha 的话，补成 RGBA
+        rgba = bytearray(width * height * 4)
+        for i in range(width * height):
+            g = out[i * 2]
+            rgba[i * 4:i * 4 + 4] = bytes((g, g, g, out[i * 2 + 1]))
+        return width, height, rgba
+    return width, height, out
+
+
+def _load_asset(name):
+    """按名字加载 assets/icons 下的 PNG，解出 RGBA 并缓存。"""
+    if name in _ASSET_CACHE:
+        return _ASSET_CACHE[name]
+    path = ASSET_DIR / ("%s.png" % name)
+    result = None
+    if path.is_file():
+        try:
+            result = _decode_png(path.read_bytes())
+        except Exception:
+            result = None
+    _ASSET_CACHE[name] = result
+    return result
+
+
+def _asset_icon(name, size, color, under, tint=True):
+    """把 PNG 图标缩到 size 并按主题色重染，返回可直接贴的 PhotoImage。
+
+    tint=False 用于本身带颜色的图标（比如系统外观那两张日夜图），
+    这时只做降采样和背景合成，不改色。
+    """
+    size = int(size)
+    if size < 2:
+        return None
+    key = (name, size, color if tint else None, under)
+    cached = _ASSET_PHOTO_CACHE.get(key)
+    if cached is not None:
+        return cached
+    source = _load_asset(name)
+    if source is None:
+        return None
+    width, height, rgba = source
+    fg = _rgb(color)
+    bg = _rgb(under)
+    rows = []
+    step_x = width / float(size)
+    step_y = height / float(size)
+    for y in range(size):
+        cells = []
+        y0, y1 = int(y * step_y), max(int(y * step_y) + 1, int((y + 1) * step_y))
+        for x in range(size):
+            x0, x1 = int(x * step_x), max(int(x * step_x) + 1, int((x + 1) * step_x))
+            total_a = 0
+            acc_r = acc_g = acc_b = 0
+            count = 0
+            for sy in range(y0, min(y1, height)):
+                base = sy * width * 4
+                for sx in range(x0, min(x1, width)):
+                    index = base + sx * 4
+                    alpha = rgba[index + 3]
+                    total_a += alpha
+                    if tint:
+                        acc_r += rgba[index]
+                        acc_g += rgba[index + 1]
+                        acc_b += rgba[index + 2]
+                    count += 1
+            if not count:
+                cells.append("#%02x%02x%02x" % bg)
+                continue
+            alpha = total_a / float(count * 255)
+            if tint:
+                # 白色字形：用 alpha 混合主题色与底色
+                red = int(fg[0] * alpha + bg[0] * (1 - alpha) + 0.5)
+                green = int(fg[1] * alpha + bg[1] * (1 - alpha) + 0.5)
+                blue = int(fg[2] * alpha + bg[2] * (1 - alpha) + 0.5)
+            else:
+                red = int(acc_r / float(count) * alpha + bg[0] * (1 - alpha) + 0.5)
+                green = int(acc_g / float(count) * alpha + bg[1] * (1 - alpha) + 0.5)
+                blue = int(acc_b / float(count) * alpha + bg[2] * (1 - alpha) + 0.5)
+            cells.append("#%02x%02x%02x" % (red, green, blue))
+        rows.append(" ".join(cells))
+    image = tk.PhotoImage(width=size, height=size)
+    image.put("{" + "} {".join(rows) + "}", to=(0, 0))
+    if len(_ASSET_PHOTO_CACHE) > 200:
+        _ASSET_PHOTO_CACHE.clear()
+    _ASSET_PHOTO_CACHE[key] = image
+    return image
+
+
 def _icon_photo(name, size, color, under, width):
     """把图标栅格化成一张贴图，边缘按覆盖率做抗锯齿。"""
     global _ICON_PHOTO_OWNER
@@ -2760,6 +2921,40 @@ def _icon_photo(name, size, color, under, width):
     return image
 
 
+ASSET_ALIASES = {
+    "search": ("search", True),
+    "sliders": ("settings", True),
+    "sun": ("sun", True),
+    "moon": ("moon", True),
+    "hint": ("info", True),
+}
+
+
+def _draw_named_icon(canvas, name, x, y, size, color, width=1.5, bg=None):
+    """优先贴 assets 里的 PNG 图标，没有就回退到原来的矢量画法。
+
+    统一走这一个入口，换图标只需要改 assets，不用动每个控件的绘制代码。
+    """
+    if name == "display":
+        asset, tint = ("appearance-light" if Theme.MODE == "light"
+                       else "appearance-dark"), False
+    else:
+        asset, tint = ASSET_ALIASES.get(name, (None, True))
+    if asset:
+        under = bg or _under_of(canvas, Theme.BG)
+        photo = _asset_icon(asset, size, color, under, tint=tint)
+        if photo is not None:
+            canvas.create_image(x, y, image=photo, anchor="nw")
+            keep = getattr(canvas, "_keep", None)
+            if isinstance(keep, list):
+                keep.append(photo)
+            else:
+                setattr(canvas, "_asset_keep", photo)
+            return True
+    _draw_icon(canvas, name, x, y, size, color, width, bg=bg)
+    return False
+
+
 def _draw_icon(canvas, name, x, y, size, color, width=1.5, bg=None):
     """在 (x, y) 起的 size×size 方块里放一个线性图标。
 
@@ -2788,10 +2983,10 @@ def _inline_hint(parent, text, bg=None, size=14, padx=4):
     dot = _BASE_CANVAS(parent, width=size, height=size, bg=under,
                        highlightthickness=0, bd=0, cursor="hand2")
     dot.pack(side="left", padx=(padx, 0))
-    dot._hint_photo = _icon_photo("hint", size, Theme.FAINT, under, 1.0)
+    dot._hint_photo = _asset_icon("info", size, Theme.FAINT, under)
     if dot._hint_photo is not None:
         dot.create_image(0, 0, image=dot._hint_photo, anchor="nw")
-    dot._hint_on = _icon_photo("hint", size, Theme.MUTED, under, 1.0)
+    dot._hint_on = _asset_icon("info", size, Theme.MUTED, under)
 
     def enter(event=None):
         dot.delete("all")
@@ -3084,8 +3279,8 @@ class NavItem(_BASE_CANVAS):
                 self._keep.append(bar)
 
         color = _mix(Theme.MUTED, Theme.TEXT, max(active_k, hover_k))
-        _draw_icon(self, self.icon, 13, (height - 17) / 2.0, 17, color, 1.5,
-                   bg=fill)
+        _draw_named_icon(self, self.icon, 13, (height - 17) / 2.0, 17, color,
+                         1.5, bg=fill)
         self.create_text(40, height / 2.0, text=self.label, anchor="w",
                          fill=color, font=self._font)
 
@@ -3937,6 +4132,8 @@ class SearchWindow:
         self.refresh_folders()
         self._reset_results()
         self._show_empty(self.EMPTY_TEXT)
+        self._render_recent()
+        self._sync_recent_visibility()
         self.update_status(u"就绪")
         self._refresh_theme_page()
         self._refresh_settings()
@@ -4053,7 +4250,8 @@ class SearchWindow:
         glass = tk.Canvas(box, width=18, height=18, bg=Theme.FIELD,
                           highlightthickness=0, bd=0)
         glass.pack(side="left", padx=(14, 9))
-        _draw_icon(glass, "search", 0, 0, 18, Theme.FAINT, 1.5)
+        _draw_named_icon(glass, "search", 0, 0, 18, Theme.FAINT, 1.5,
+                         bg=Theme.FIELD)
 
         self.clear_btn = tk.Label(box, text=u"\u00d7", bg=Theme.FIELD,
                                   fg=Theme.FAINT, font=_font(14), cursor="hand2")
@@ -4069,11 +4267,18 @@ class SearchWindow:
         self.entry.bind("<FocusOut>", self._on_focus_out)
         self.entry.bind("<KeyPress>", self._on_key_press)
         self.entry.bind("<Return>", lambda event: self.run_search())
-        self.entry.bind("<KeyRelease>", self.schedule_search)
+        self.entry.bind("<KeyRelease>", lambda event: (self.schedule_search(event),
+                                                       self._sync_recent_visibility()))
         self.entry.bind("<Down>", self._jump_to_results)
+
+        # 最近搜索：只在输入框为空时露出来，点一下直接回填并检索
+        self.recent_bar = tk.Frame(page, bg=Theme.BG)
+        self.recent_bar.pack(fill="x", pady=(8, 0))
+        self.recent_chips = []
 
         line = tk.Frame(page, bg=Theme.BG)
         line.pack(fill="x", pady=(10, 0))
+        self.status_line = line
         self.status = tk.Label(line, text="", bg=Theme.BG, fg=Theme.MUTED,
                                font=_font(10), anchor="w")
         self.status.pack(side="left")
@@ -4181,6 +4386,14 @@ class SearchWindow:
                                      fg=Theme.FAINT, font=_font(10))
         self.result_count.pack(side="right")
 
+        # 全部 / 文件 / 文件夹：结果多了以后按类型收窄，比再敲关键词快
+        self.result_filter = "all"
+        self.seg_filter = Segmented(
+            rhead, (("all", u"全部"), ("file", u"文件"), ("dir", u"文件夹")),
+            "all", self.set_result_filter, height=24, font_size=9,
+            under=Theme.CARD, padx=4)
+        self.seg_filter.pack(side="right", padx=(0, 12))
+
         table = tk.Frame(card.inner, bg=Theme.CARD)
         table.pack(fill="both", expand=True)
         self._build_result_tree(table)
@@ -4208,7 +4421,8 @@ class SearchWindow:
             icon = tk.Canvas(row, width=22, height=22, bg=Theme.CARD,
                              highlightthickness=0, bd=0)
             icon.pack(side="left", padx=(2, 12))
-            _draw_icon(icon, "display", 0, 0, 22, Theme.FAINT, 1.5)
+            _draw_named_icon(icon, "display", 0, 0, 22, Theme.FAINT, 1.5,
+                             bg=Theme.CARD)
             self.theme_hint = tk.Label(
                 row, text=u"这台机器的外观由系统自己决定，没有全局深浅色开关",
                 bg=Theme.CARD, fg=Theme.MUTED, font=_font(10), anchor="w")
@@ -4787,6 +5001,7 @@ class SearchWindow:
         self.entry.focus_set()
         self._reset_results()
         self._show_empty(self.EMPTY_TEXT)
+        self._sync_recent_visibility()
         self.update_status(u"就绪")
 
     # ------------------------------------------------------------ 状态与列表
@@ -4870,6 +5085,61 @@ class SearchWindow:
         self.pv_text.insert("1.0", self.TIPS, "tip")
         self.pv_text.configure(state="disabled")
 
+    def _remember_query(self, query):
+        """把这次的关键词记到设置里，最多留 5 条，重复的提到最前面。"""
+        query = (query or "").strip()
+        if len(query) < 2:
+            return
+        try:
+            recent = list(_load_settings().get("recent") or [])
+        except Exception:
+            recent = []
+        recent = [item for item in recent if item != query]
+        recent.insert(0, query)
+        _save_setting("recent", recent[:5])
+        self._render_recent()
+
+    def _render_recent(self):
+        """重画最近搜索。输入框里有字时整条隐藏，不跟结果抢地方。"""
+        for chip in self.recent_chips:
+            chip.destroy()
+        self.recent_chips = []
+        try:
+            recent = list(_load_settings().get("recent") or [])
+        except Exception:
+            recent = []
+        if not recent or self._query():
+            self.recent_bar.pack_forget()
+            return
+        self.recent_bar.pack(fill="x", pady=(8, 0),
+                             before=getattr(self, "status_line", None))
+        tk.Label(self.recent_bar, text=u"最近", bg=Theme.BG, fg=Theme.FAINT,
+                 font=_font(9)).pack(side="left", padx=(0, 8))
+        for word in recent[:5]:
+            chip = tk.Label(self.recent_bar, text=word, bg=Theme.BTN,
+                            fg=Theme.MUTED, font=_font(9), padx=10, pady=2,
+                            cursor="hand2")
+            chip.pack(side="left", padx=(0, 6))
+            chip.bind("<Button-1>", lambda event, w=word: self._use_recent(w))
+            chip.bind("<Enter>", lambda event, c=chip: c.configure(bg=Theme.BTN_HOVER))
+            chip.bind("<Leave>", lambda event, c=chip: c.configure(bg=Theme.BTN))
+            self.recent_chips.append(chip)
+
+    def _sync_recent_visibility(self):
+        """输入框空着才露最近搜索，一打字就让位。"""
+        if self._query():
+            self.recent_bar.pack_forget()
+            return
+        self._render_recent()
+
+    def _use_recent(self, word):
+        self.placeholder_active = False
+        self.entry.delete(0, "end")
+        self.entry.configure(fg=Theme.TEXT, insertwidth=2)
+        self.entry.insert(0, word)
+        self._sync_clear_button()
+        self.run_search()
+
     def run_search(self):
         query = self._query()
         self._reset_results()
@@ -4880,7 +5150,42 @@ class SearchWindow:
 
         started = time.time()
         self.results = self.store.search(query)
-        for index, item in enumerate(self.results):
+        self._elapsed_ms = max(1, int((time.time() - started) * 1000))
+        self._fill_results()
+        self._remember_query(query)
+        if self._visible_results():
+            self._hide_empty()
+            self.update_status(u"找到 %d 条结果" % len(self.results))
+            if self.tree.get_children():
+                self.tree.selection_set("0")
+                self.tree.focus("0")
+        else:
+            picked = self.result_filter
+            hint = u"没有找到包含「%s」的文件或文件夹" % query
+            if picked == "dir":
+                hint = u"「%s」没有匹配的文件夹" % query
+            elif picked == "file":
+                hint = u"「%s」没有匹配的文件" % query
+            self._show_empty(hint + u"\n换个关键词，或先在左侧把所在文件夹加进索引")
+            self.update_status(u"没有匹配结果")
+
+    def _visible_results(self):
+        """按当前的「全部 / 文件 / 文件夹」筛选，返回要显示的那些结果。"""
+        picked = getattr(self, "result_filter", "all")
+        if picked == "file":
+            return [item for item in self.results if not item.get("is_dir")]
+        if picked == "dir":
+            return [item for item in self.results if item.get("is_dir")]
+        return list(self.results)
+
+    def _fill_results(self):
+        """把筛选后的结果铺进表格。切换筛选、重新检索都走这里。"""
+        # _reset_results 会把 self.results 一起清空，这里先算好再还原
+        visible = self._visible_results()
+        kept = self.results
+        self._reset_results()
+        self.results = kept
+        for index, item in enumerate(visible):
             path = Path(item["path"])
             tags = ()
             if Theme.USE_ZEBRA and index % 2:
@@ -4894,20 +5199,30 @@ class SearchWindow:
                                      _gui_snippet(item["snippet"])))
         if Theme.USE_ZEBRA:
             self.tree.tag_configure("odd", background=Theme.ZEBRA)
-        elapsed = max(1, int((time.time() - started) * 1000))
+        total = len(self.results)
+        shown = len(visible)
+        if total:
+            text = u"%d 条" % total if shown == total else u"%d / %d 条" % (shown, total)
+            self.result_count.configure(text=u"%s　·　%d 毫秒"
+                                             % (text, getattr(self, "_elapsed_ms", 1)))
+        else:
+            self.result_count.configure(text=u"0 条")
+        self._refresh_row_masks()
 
-        if self.results:
+    def set_result_filter(self, key):
+        """切换结果筛选。不发新查询，只重铺表格。"""
+        if key == getattr(self, "result_filter", "all"):
+            return
+        self.result_filter = key
+        if not self.results:
+            return
+        self._fill_results()
+        if self.tree.get_children():
             self._hide_empty()
-            self.result_count.configure(text=u"%d 条　·　%d 毫秒"
-                                             % (len(self.results), elapsed))
-            self.update_status(u"找到 %d 条结果" % len(self.results))
             self.tree.selection_set("0")
             self.tree.focus("0")
         else:
-            self._show_empty(u"没有找到包含「%s」的文件或文件夹\n"
-                             u"换个关键词，或先在左侧把所在文件夹加进索引" % query)
-            self.result_count.configure(text=u"0 条")
-            self.update_status(u"没有匹配结果")
+            self._show_empty(u"当前筛选下没有结果\n换成「全部」试试")
 
     def _jump_to_results(self, event=None):
         if self.results:
