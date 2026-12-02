@@ -24,7 +24,7 @@
 | --- | --- | --- | --- |
 | Windows 10 / 11 | ✅ | ✅ | 已验证 |
 | Windows 7 SP1 32 位 | ✅ | 不支持（该系统无全局深浅色） | 已验证：Hyper-V 真机全流程测试，需先装 [KB2533623](https://github.com/YaoZenO/WindowsTools/releases/download/v0.1.1/Windows6.1-KB2533623-x86.msu) 与 KB2999226 |
-| macOS 10.14+ | ✅ | ✅（改写 `AppleInterfaceStyle`） | CI 构建并冒烟启动；AppleInterfaceStyle 改写逻辑未在实机深度验证 |
+| macOS 10.14+ | ✅ | ✅（改写 `AppleInterfaceStyle`） | v0.1.1 起由 CI 在 `macos-latest`（arm64）与 `macos-15-intel`（x64）上真实构建，冒烟启动通过；AppleInterfaceStyle 改写逻辑未在实机深度验证 |
 | Linux（银河麒麟 / 中标麒麟 / UOS / Ubuntu） | ✅ | 不支持 | CI 在 Ubuntu 20.04 容器构建并冒烟启动；麒麟实机的双击 `.sh` 行为、系统中文字体名未验证 |
 
 检索范围：文件名、文件夹名、文件正文三处同时匹配。选中目录后递归遍历所有层级子目录，

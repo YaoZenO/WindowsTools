@@ -86,3 +86,16 @@
 所以现在不再手工右键压缩：`install/package_portable.py` 会校验组件、内置使用说明与 `诊断.bat`、
 就地跑 `doctor` 与 `selftest`、清掉试跑产生的索引，压完再把成品 zip 解到临时目录复跑一遍。
 `doctor` 的报告会落到 exe 同级或数据目录，窗口程序没有控制台也能留证据。
+
+## CI：作业一直"排队"其实是 runner 标签退役了
+
+- 现象：tag 推上去之后，`build-macos` 的作业状态长时间停在 queued，界面只写"排队中"，
+  没有任何报错；大约 24 小时后变成 cancelled。作业详情里 `runner_name` 是空的——
+  说明从来没有机器接过这一单，不是构建慢。
+- 原因：`macos-13` 镜像已于 2025-12-04 退役（GitHub 官方 changelog），`macos-14` 也用不上；
+  用已退役标签的作业不会立刻失败，而是一直等到 24 小时超时被自动取消，
+  看起来就像"卡在队列里排了一天"。
+- 处理：矩阵改成 `macos-latest`（arm64）与 `macos-15-intel`（x64），并用
+  `workflow_dispatch` 在 main 上试跑确认两个作业都能拿到 runner。
+- 另一个坑：下载 Actions artifacts 时接口会 302 到 Azure Blob 的签名地址，
+  跟随时若把 `Authorization` 头一起带过去会得到 401。需要一个重定向处理器把该头摘掉。
