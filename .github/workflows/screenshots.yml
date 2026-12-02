@@ -17,7 +17,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y python3-tk xvfb imagemagick xdotool fonts-noto-cjk
 
-      - name: Prepare sample tree
+      - name: Prepare samples
         run: |
           python3 - <<'PY'
           import os
@@ -46,7 +46,7 @@ jobs:
         run: |
           mkdir -p shots
           export DISPLAY=:99
-          Xvfb :99 -screen 0 1280x820x24 &
+          Xvfb :99 -screen 0 1366x900x24 &
           sleep 3
           cd file-search
           python3 ftsearch.py &
@@ -75,20 +75,8 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install build deps
-        run: |
-          pip install --upgrade pip
-          pip install pyinstaller pillow
-
-      - name: Build .app
-        run: |
-          pyinstaller --noconfirm --clean --windowed \
-            --name WindowsTools \
-            --hidden-import ipaddress --hidden-import secrets \
-            --add-data "file-search/lib:lib" \
-            --paths file-search --paths file-search/lib \
-            --distpath dist --workpath build/pyi \
-            file-search/ftsearch.py
+      - name: Check tkinter
+        run: python3 -c "import tkinter; print('Tcl/Tk', tkinter.TkVersion)"
 
       - name: Prepare samples and index
         run: |
@@ -106,15 +94,46 @@ jobs:
               os.makedirs(os.path.dirname(p), exist_ok=True)
               open(p, "w", encoding="utf-8").write(text)
           PY
-          ./dist/WindowsTools.app/Contents/MacOS/WindowsTools index ~/samples || true
+          cd file-search
+          python3 ftsearch.py index ~/samples
 
-      - name: Launch and capture
+      # 直接驱动界面再抓屏：用 open 启动 .app 没法输入关键词，
+      # 截出来永远是空态，而这次要看的恰恰是结果表的类型列
+      - name: Capture window
         run: |
           mkdir -p shots
-          open dist/WindowsTools.app
-          sleep 12
-          screencapture -x shots/macos-desktop.png || true
-          ls -l shots
+          cd file-search
+          python3 - <<'PY'
+          import subprocess, sys, time
+          sys.path.insert(0, ".")
+          import ftsearch
+          import tkinter as tk
+
+          root = tk.Tk()
+          win = ftsearch.SearchWindow(root)
+          # SearchWindow 自己会把窗口设成 1180x760，这里覆盖成能塞进 1024x768 屏的尺寸
+          root.geometry("1000x700+0+24")
+          root.update()
+          time.sleep(0.6)
+
+          win.placeholder_active = False
+          win.entry.delete(0, "end")
+          win.entry.configure(fg=ftsearch.Theme.TEXT, insertwidth=2)
+          win.entry.insert(0, "预算")
+          win._sync_clear_button()
+          win.run_search()
+          root.update()
+          time.sleep(1.2)
+          if win.results:
+              win.tree.selection_set("0")
+              win.tree.focus("0")
+          for _ in range(40):
+              root.update()
+              time.sleep(0.05)
+          subprocess.run(["screencapture", "-x", "../shots/macos-search.png"], check=False)
+          print("results:", len(win.results))
+          root.destroy()
+          PY
 
       - uses: actions/upload-artifact@v4
         with:
