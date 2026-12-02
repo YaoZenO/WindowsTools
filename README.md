@@ -8,6 +8,10 @@
 | --- | --- |
 | ![检索-深色](docs/screenshots/search-dark.png) | ![系统外观](docs/screenshots/appearance-light.png) |
 
+同一页在 Linux（Ubuntu 22.04，由 CI 渲染）上的样子，字号与间距依赖系统字体，排版与 Windows 一致：
+
+![Linux 检索页](docs/screenshots/search-linux.png)
+
 ## 目录
 
 - [平台支持](#平台支持)
