@@ -2955,8 +2955,10 @@ def _draw_named_icon(canvas, name, x, y, size, color, width=1.5, bg=None):
     统一走这一个入口，换图标只需要改 assets，不用动每个控件的绘制代码。
     """
     if name == "display":
+        # 这两张日夜图都是纯黑的线稿（实测不透明像素平均亮度 0/255），
+        # 深色下直接贴上去就是黑的看不见。这里按主题色重染，跟其他图标一致。
         asset, tint = ("appearance-light" if Theme.MODE == "light"
-                       else "appearance-dark"), False
+                       else "appearance-dark"), True
     else:
         asset, tint = ASSET_ALIASES.get(name, (None, True))
     if asset:
