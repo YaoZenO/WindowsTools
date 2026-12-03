@@ -4210,6 +4210,8 @@ class SearchWindow:
             u"右键可复制完整路径。Ctrl+F 回到搜索框，Esc 清空，"
             u"F5 重建选中文件夹的索引。")
 
+    RECENT_H = 26
+
     MODE_OPTIONS = (("light", u""), ("dark", u""))
     MODE_ICONS = ["sun", "moon"]
 
@@ -4347,13 +4349,10 @@ class SearchWindow:
         之前用 pack/pack_forget 切换，中间会有一帧露出内容区底色，
         看起来就是"切页闪一下"——像卡顿，其实是重绘时序问题。
         """
-        for frame in self.pages.values():
-            try:
-                frame.place(x=0, y=0, relwidth=1, relheight=1)
-            except Exception:
-                pass
+        current = self.pages.get(self.page) or next(iter(self.pages.values()))
         try:
-            self.pages[self.page].lift()
+            current.place(x=0, y=0, relwidth=1, relheight=1)
+            current.lift()
         except Exception:
             pass
 
@@ -4440,10 +4439,21 @@ class SearchWindow:
         self.page = key
         self._last_page = key
         frame = self.pages[key]
+        # 三页同时 place 的话，窗口从后台切回前台时 Tk 要把三份内容都重画一遍，
+        # 看上去就是一块一块地刷出来。这里改成只留当前页可见；先铺新页、让 Tk
+        # 画完一帧，再摘旧页，中间不会露出底色。
         try:
+            frame.place(x=0, y=0, relwidth=1, relheight=1)
             frame.lift()
+            self.root.update_idletasks()
         except Exception:
             pass
+        for name, other in self.pages.items():
+            if name != key:
+                try:
+                    other.place_forget()
+                except Exception:
+                    pass
         for name, item in self.nav_items.items():
             item.set_active(name == key)
         if key == "theme":
@@ -4503,9 +4513,12 @@ class SearchWindow:
                                                        self._sync_recent_visibility()))
         self.entry.bind("<Down>", self._jump_to_results)
 
-        # 最近搜索：只在输入框为空时露出来，点一下直接回填并检索
-        self.recent_bar = tk.Frame(page, bg=Theme.BG)
+        # 最近搜索：固定占一行高度，内容可有可无。
+        # 之前是"有就显示、没有就收起"，点一条之后这一行和下面的状态行一起上移，
+        # 看上去整页跳了一下——用户视角就是闪。
+        self.recent_bar = tk.Frame(page, bg=Theme.BG, height=self.RECENT_H)
         self.recent_bar.pack(fill="x", pady=(8, 0))
+        self.recent_bar.pack_propagate(False)
         self.recent_chips = []
 
         line = tk.Frame(page, bg=Theme.BG)
@@ -5419,11 +5432,8 @@ class SearchWindow:
         except Exception:
             recent = []
         if not recent or self._query():
-            self.recent_bar.pack_forget()
             return
-        self.recent_bar.pack(fill="x", pady=(8, 0),
-                             before=getattr(self, "status_line", None))
-        tk.Label(self.recent_bar, text=u"最近", bg=Theme.BG, fg=Theme.FAINT,
+        tk.Label(self.recent_bar, text=u"最近搜索", bg=Theme.BG, fg=Theme.FAINT,
                  font=_font(9)).pack(side="left", padx=(0, 8))
         for word in recent[:5]:
             chip = Chip(self.recent_bar, word, self._use_recent, under=Theme.BG)
@@ -5431,9 +5441,11 @@ class SearchWindow:
             self.recent_chips.append(chip)
 
     def _sync_recent_visibility(self):
-        """输入框空着才露最近搜索，一打字就让位。"""
+        """输入框空着才画最近搜索；行高固定，所以这里只换内容，不改布局。"""
         if self._query():
-            self.recent_bar.pack_forget()
+            for child in self.recent_bar.winfo_children():
+                child.destroy()
+            self.recent_chips = []
             return
         self._render_recent()
 
