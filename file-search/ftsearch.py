@@ -2847,16 +2847,54 @@ def _asset_icon(name, size, color, under, tint=True):
     if source is None:
         return None
     width, height, rgba = source
+
+    # 先裁掉四周的透明留白，再按内容等比铺满目标尺寸。
+    # 图标源的留白比例各不相同（太阳图留白多、月亮图留白少），直接缩放到同一边长，
+    # 同一个 16px 里一个显得很小、一个显得很满——这就是"看着不居中"的根因。
+    min_x, min_y, max_x, max_y = width, height, 0, 0
+    for y in range(height):
+        base = y * width * 4
+        for x in range(width):
+            if rgba[base + x * 4 + 3] > 8:
+                if x < min_x:
+                    min_x = x
+                if x > max_x:
+                    max_x = x
+                if y < min_y:
+                    min_y = y
+                if y > max_y:
+                    max_y = y
+    if max_x < min_x or max_y < min_y:
+        return None
+    box_w = max_x - min_x + 1
+    box_h = max_y - min_y + 1
+    scale = float(size) / max(box_w, box_h)
+    draw_w = max(1, int(round(box_w * scale)))
+    draw_h = max(1, int(round(box_h * scale)))
+    offset_x = (size - draw_w) // 2
+    offset_y = (size - draw_h) // 2
+
     fg = _rgb(color)
     bg = _rgb(under)
     rows = []
-    step_x = width / float(size)
-    step_y = height / float(size)
+    step_x = box_w / float(draw_w)
+    step_y = box_h / float(draw_h)
     for y in range(size):
         cells = []
-        y0, y1 = int(y * step_y), max(int(y * step_y) + 1, int((y + 1) * step_y))
+        if y < offset_y or y >= offset_y + draw_h:
+            rows.append(" ".join(["#%02x%02x%02x" % bg] * size))
+            continue
+        sy0 = min_y + int((y - offset_y) * step_y)
+        sy1 = min_y + max(int((y - offset_y) * step_y) + 1,
+                          int((y - offset_y + 1) * step_y))
         for x in range(size):
-            x0, x1 = int(x * step_x), max(int(x * step_x) + 1, int((x + 1) * step_x))
+            if x < offset_x or x >= offset_x + draw_w:
+                cells.append("#%02x%02x%02x" % bg)
+                continue
+            x0 = min_x + int((x - offset_x) * step_x)
+            x1 = min_x + max(int((x - offset_x) * step_x) + 1,
+                             int((x - offset_x + 1) * step_x))
+            y0, y1 = sy0, sy1
             total_a = 0
             acc_r = acc_g = acc_b = 0
             count = 0
@@ -2866,10 +2904,11 @@ def _asset_icon(name, size, color, under, tint=True):
                     index = base + sx * 4
                     alpha = rgba[index + 3]
                     total_a += alpha
-                    if tint:
-                        acc_r += rgba[index]
-                        acc_g += rgba[index + 1]
-                        acc_b += rgba[index + 2]
+                    # 两个分支都要累加 RGB：tint=False 时不累加，颜色就全是 0，
+                    # 合成出来是一块纯黑——平台图标之前就是这么变黑的
+                    acc_r += rgba[index]
+                    acc_g += rgba[index + 1]
+                    acc_b += rgba[index + 2]
                     count += 1
             if not count:
                 cells.append("#%02x%02x%02x" % bg)
@@ -3067,6 +3106,13 @@ class Tooltip:
         圆角用同一套连续曲率贴图，边缘自带抗锯齿。
         """
         self._cancel()
+        job = getattr(self, "_hide_job", None)
+        if job is not None:
+            try:
+                self.widget.after_cancel(job)
+            except Exception:
+                pass
+            self._hide_job = None
         if self.win is not None:
             return
         try:
@@ -3169,7 +3215,25 @@ class Tooltip:
         return Theme.BG
 
     def hide(self, event=None):
+        """延后 60ms 再收，别一离开就硬拔。
+
+        鼠标划过按钮边缘时 Enter/Leave 会连着触发，立刻隐藏等于让提示板闪两下，
+        每闪一次都要重画被它盖住的那块区域——观感上就是掉帧。留一点缓冲，
+        指针在控件边界抖一下也不会来回开关。
+        """
         self._cancel()
+        if self.win is None:
+            return
+        job = getattr(self, "_hide_job", None)
+        if job is not None:
+            try:
+                self.widget.after_cancel(job)
+            except Exception:
+                pass
+        self._hide_job = self.widget.after(60, self._hide_now)
+
+    def _hide_now(self):
+        self._hide_job = None
         if self.win is not None:
             try:
                 self.win.place_forget()
@@ -3992,6 +4056,79 @@ def _setup_style():
                     darkcolor=Theme.ACCENT)
 
 
+def _capture_window_photo(widget):
+    """把窗口当前内容抓成一张贴图（Windows 专用，失败返回 None）。
+
+    用途：换主题要整棵树重建，重建期间界面是半成品，看着一顿一顿。先把这一刻的
+    画面冻住盖上去，重建完再淡出，用户看到的就是一次干净的切换。
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import base64
+        import ctypes
+        import struct
+        import zlib
+        user32 = ctypes.windll.user32
+        gdi32 = ctypes.windll.gdi32
+        # 显式声明签名：64 位下不声明，传 HDC 会被当成 int 溢出，直接抛 ArgumentError
+        user32.GetClientRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        user32.GetWindowDC.argtypes = [ctypes.c_void_p]
+        user32.GetWindowDC.restype = ctypes.c_void_p
+        user32.GetParent.argtypes = [ctypes.c_void_p]
+        user32.GetParent.restype = ctypes.c_void_p
+        user32.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        user32.PrintWindow.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]
+        user32.PrintWindow.restype = ctypes.c_int
+        hwnd = user32.GetParent(widget.winfo_id())
+        rect = ctypes.wintypes.RECT() if hasattr(ctypes, "wintypes") else None
+        import ctypes.wintypes as wintypes
+        # 只要客户区：整窗抓会把标题栏也画进去，盖回客户区时就整体下移一截
+        rect = wintypes.RECT()
+        user32.GetClientRect(hwnd, ctypes.byref(rect))
+        width = rect.right - rect.left
+        height = rect.bottom - rect.top
+        if width < 8 or height < 8:
+            return None
+        window_dc = user32.GetWindowDC(hwnd)
+        mem_dc = gdi32.CreateCompatibleDC(window_dc)
+        bmp = gdi32.CreateCompatibleBitmap(window_dc, width, height)
+        gdi32.SelectObject(mem_dc, bmp)
+        user32.PrintWindow(hwnd, mem_dc, 0x1)  # PW_CLIENTONLY
+        header = struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, 0,
+                             width * height * 4, 0, 0, 0, 0)
+        buf = ctypes.create_string_buffer(header + b"\x00" * (width * height * 4))
+        rows = gdi32.GetDIBits(mem_dc, bmp, 0, height, ctypes.byref(buf, 40),
+                               ctypes.byref(buf), 0)
+        gdi32.DeleteObject(bmp)
+        gdi32.DeleteDC(mem_dc)
+        user32.ReleaseDC(hwnd, window_dc)
+        if rows != height:
+            return None
+        # 严格按 w*h*4 切：create_string_buffer 末尾多一个 NUL，
+        # 不截断的话逐像素交换到最后一个像素会越界
+        raw = bytearray(buf.raw[40:40 + width * height * 4])
+        for index in range(0, len(raw), 4):
+            raw[index], raw[index + 2] = raw[index + 2], raw[index]
+            raw[index + 3] = 255
+        # 造一张 RGBA PNG，交给 PhotoImage 读；直接 put 一百万个像素太慢
+        stride = width * 4
+        lines = b"".join(b"\x00" + bytes(raw[y * stride:(y + 1) * stride])
+                         for y in range(height))
+
+        def chunk(tag, payload):
+            body = tag + payload
+            return (struct.pack(">I", len(payload)) + body +
+                    struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF))
+        png = (b"\x89PNG\r\n\x1a\n" +
+               chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)) +
+               chunk(b"IDAT", zlib.compress(lines, 3)) +
+               chunk(b"IEND", b""))
+        return tk.PhotoImage(data=base64.b64encode(png).decode("ascii"))
+    except Exception:
+        return None
+
+
 class SearchWindow:
     """工具主窗口。
 
@@ -4192,7 +4329,9 @@ class SearchWindow:
         self.seg_mode = Segmented(foot, self.MODE_OPTIONS, Theme.MODE,
                                   self._switch_mode, height=28, padx=8,
                                   under=Theme.SIDEBAR, icons=self.MODE_ICONS)
-        self.seg_mode.pack(anchor="w")
+        # 侧栏底部这个开关原来靠左，右边空出一大截，跟上面的导航项对不齐；
+        # 居中之后左右留白相等，视觉上才站得住
+        self.seg_mode.pack(anchor="center")
         # 这里原本还压了一条分隔线，可它离滑块太远、又只画到一半，
         # 看着像一段没画完的框；同色侧栏本身也不需要这条线
 
@@ -4613,11 +4752,14 @@ class SearchWindow:
         foot.pack(fill="x", pady=(12, 0))
         photo = _asset_icon(asset, 18, Theme.MUTED, Theme.BG, tint=False)
         if photo is not None:
-            icon = tk.Label(foot, image=photo, bg=Theme.BG)
+            # bd/padx/pady 全归零：默认 bd=1 会让图标比文字高 2px，
+            # 视觉上就是图标顶高一截，怎么调 pady 都对不齐
+            icon = tk.Label(foot, image=photo, bg=Theme.BG, bd=0,
+                            highlightthickness=0, padx=0, pady=0)
             icon.image = photo
             icon.pack(side="left")
         tk.Label(foot, text=u"%s　·　yytools %s" % (label, APP_VERSION),
-                 bg=Theme.BG, fg=Theme.FAINT,
+                 bg=Theme.BG, fg=Theme.FAINT, bd=0, highlightthickness=0,
                  font=_font(9)).pack(side="left", padx=(8, 0))
 
     def _refresh_settings(self):
@@ -4807,6 +4949,54 @@ class SearchWindow:
                     pass
         step(1)
 
+    def _show_switch_veil(self):
+        """重建期间用一张静态快照盖住窗口。
+
+        重建要跑满一秒，中间界面是半成品；盖住之后用户看到的只是一帧静止画面，
+        换完再淡出，就不存在"一帧一帧地拼"的观感了。
+        """
+        self._veil = None
+        photo = _capture_window_photo(self.root)
+        if photo is None:
+            return
+        try:
+            veil = tk.Toplevel(self.root)
+            veil.overrideredirect(True)
+            veil.attributes("-topmost", True)
+            x = self.root.winfo_rootx()
+            y = self.root.winfo_rooty()
+            veil.geometry("%dx%d+%d+%d" % (self.root.winfo_width(),
+                                           self.root.winfo_height(), x, y))
+            canvas = tk.Canvas(veil, highlightthickness=0, bd=0)
+            canvas.pack(fill="both", expand=True)
+            canvas.create_image(0, 0, image=photo, anchor="nw")
+            canvas.image = photo
+            veil.attributes("-alpha", 1.0)
+            self._veil = veil
+        except Exception:
+            self._veil = None
+
+    def _fade_out_veil(self):
+        veil = getattr(self, "_veil", None)
+        if veil is None:
+            return
+        steps = 6
+
+        def step(index):
+            try:
+                veil.attributes("-alpha", max(0.0, 1.0 - index / float(steps)))
+            except Exception:
+                pass
+            if index < steps:
+                self.root.after(18, lambda: step(index + 1))
+            else:
+                try:
+                    veil.destroy()
+                except Exception:
+                    pass
+                self._veil = None
+        step(1)
+
     def visible_page(self):
         """当前真正显示在最上面的页签。三页是叠放的，用 z 序判断而不是 ismapped。"""
         try:
@@ -4903,6 +5093,7 @@ class SearchWindow:
         _save_setting("mode", Theme.MODE)
         # 旧界面先留着，新界面建在这个没 map 的容器里；两者尺寸一致，
         # 交换时不会跳动，也不会看到中间态
+        self._show_switch_veil()
         self._stage = tk.Frame(self.root, bg=Theme.BG)
         self._host = self._stage
         self.root.configure(bg=Theme.BG)
@@ -4924,6 +5115,7 @@ class SearchWindow:
         stage.pack(fill="both", expand=True)
         self._stage = None
         self._host = self.root
+        self._fade_out_veil()
         queued = getattr(self, "_queued_mode", None)
         if queued and queued != Theme.MODE:
             self._queued_mode = None
