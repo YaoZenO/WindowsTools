@@ -5059,6 +5059,7 @@ class SearchWindow:
             canvas.create_image(0, 0, image=photo, anchor="nw")
             canvas.image = photo
             veil.attributes("-alpha", 1.0)
+            veil.update_idletasks()
             self._veil = veil
         except Exception:
             self._veil = None
@@ -5176,11 +5177,11 @@ class SearchWindow:
             return
         self._pending_theme = (self._query(), self.page)
         self._pending_note = note
+        # 顺序很关键：先用「当前」主题把画面冻住，再改 Theme。
+        # 之前是先改颜色再抓图，抓到的已经是半新半旧的窗口，遮罩本身就是花的。
+        self._show_switch_veil()
         Theme.apply("mac", mode or Theme.MODE)
         _save_setting("mode", Theme.MODE)
-        # 旧界面先留着，新界面建在这个没 map 的容器里；两者尺寸一致，
-        # 交换时不会跳动，也不会看到中间态
-        self._show_switch_veil()
         self._stage = tk.Frame(self.root, bg=Theme.BG)
         self._host = self._stage
         self.root.configure(bg=Theme.BG)
