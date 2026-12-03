@@ -45,6 +45,7 @@ settings.json
 # 草稿目录（临时解压、试跑产物）
 _scratch/
 _fontlab/
+_iconlab/
 
 # 系统杂项
 Thumbs.db

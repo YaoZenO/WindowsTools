@@ -2718,6 +2718,7 @@ def _icon_primitives(name, size, width):
 ASSET_DIR = BASE_DIR / "assets" / "icons"
 _ASSET_CACHE = {}
 _ASSET_PHOTO_CACHE = {}
+_ASSET_PHOTO_OWNER = [None]
 
 
 def _decode_png(data):
@@ -2820,6 +2821,11 @@ def _asset_icon(name, size, color, under, tint=True):
     size = int(size)
     if size < 2:
         return None
+    # 贴图属于某个 Tk 解释器：换窗口（测试、预览脚本）后旧图会失效，得整份丢掉
+    owner = getattr(tk, "_default_root", None)
+    if _ASSET_PHOTO_OWNER[0] is not owner:
+        _ASSET_PHOTO_CACHE.clear()
+        _ASSET_PHOTO_OWNER[0] = owner
     key = (name, size, color if tint else None, under)
     cached = _ASSET_PHOTO_CACHE.get(key)
     if cached is not None:

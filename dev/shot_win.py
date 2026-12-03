@@ -88,7 +88,12 @@ def grab(hwnd, path):
     bmp = gdi32.CreateCompatibleBitmap(screen, width, height)
     gdi32.SelectObject(mem, _h(bmp))
     if not gdi32.BitBlt(mem, 0, 0, width, height, screen, x, y, SRCCOPY):
-        raise RuntimeError("BitBlt 失败，抓不到窗口画面")
+        # 桌面锁屏、或窗口被遮挡取不到屏幕 DC 时，BitBlt 会直接失败。
+        # PrintWindow 让窗口自己重画一遍到内存 DC，这两种情况都能拿到完整画面。
+        gdi32.DeleteObject(_h(bmp))
+        gdi32.DeleteDC(mem)
+        user32.ReleaseDC(None, screen)
+        return _grab_printwindow(hwnd, path)
 
     # 24 位 DIB 每行按 4 字节对齐，宽 1182 时行尾要补 2 字节；
     # 少算这两个字节 GetDIBits 会把 biSizeImage 判为不对，直接返回 0 行（整张全黑）
@@ -106,6 +111,52 @@ def grab(hwnd, path):
     user32.ReleaseDC(None, screen)
 
     # GetDIBits 用负高度时已经是自上而下，只需去掉行尾补齐并把 BGR 换成 RGB
+    raw = buf.raw[40:40 + stride * height]
+    data = bytearray()
+    for row in range(height):
+        data.extend(raw[row * stride:row * stride + width * 3])
+    for index in range(0, len(data), 3):
+        data[index], data[index + 2] = data[index + 2], data[index]
+    Path(path).write_bytes(png_rgb(width, height, bytes(data)))
+    return width, height
+
+
+def _grab_printwindow(hwnd, path):
+    """让窗口把自身内容画到内存 DC 再取出来，用于 BitBlt 拿不到屏幕的场合。"""
+    rect = ctypes.wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    width = rect.right - rect.left
+    height = rect.bottom - rect.top
+    if width < 2 or height < 2:
+        raise RuntimeError("窗口尺寸无效：%dx%d" % (width, height))
+
+    window_dc = _h(user32.GetWindowDC(hwnd))
+    mem = gdi32.CreateCompatibleDC(window_dc)
+    bmp = gdi32.CreateCompatibleBitmap(window_dc, width, height)
+    gdi32.SelectObject(mem, _h(bmp))
+    user32.PrintWindow.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]
+    user32.PrintWindow.restype = ctypes.c_int
+    user32.GetWindowDC.argtypes = [ctypes.c_void_p]
+    user32.GetWindowDC.restype = ctypes.c_void_p
+    user32.ReleaseDC.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    if not user32.PrintWindow(_h(hwnd), _h(mem), 0x00000002):  # PW_RENDERFULLCONTENT
+        gdi32.DeleteObject(_h(bmp))
+        gdi32.DeleteDC(mem)
+        user32.ReleaseDC(_h(hwnd), _h(window_dc))
+        raise RuntimeError("PrintWindow 也失败了")
+
+    stride = (width * 3 + 3) // 4 * 4
+    header = struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 24, 0,
+                         stride * height, 0, 0, 0, 0)
+    buf = ctypes.create_string_buffer(header + b"\x00" * (stride * height))
+    rows = gdi32.GetDIBits(mem, _h(bmp), 0, height, ctypes.byref(buf, 40),
+                           ctypes.byref(buf), 0)
+    gdi32.DeleteObject(_h(bmp))
+    gdi32.DeleteDC(mem)
+    user32.ReleaseDC(hwnd, window_dc)
+    if rows != height:
+        raise RuntimeError("GetDIBits 只取到 %d/%d 行" % (rows, height))
+
     raw = buf.raw[40:40 + stride * height]
     data = bytearray()
     for row in range(height):
