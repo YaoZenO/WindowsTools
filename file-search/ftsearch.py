@@ -1429,6 +1429,19 @@ FONT_CANDIDATES_LINUX = (
 _ui_font_family = None
 
 
+def _platform_asset():
+    """返回 (图标资源名, 平台文案)。目前只做 Windows 两档，其余平台暂不显示。"""
+    if not IS_WINDOWS:
+        return None, u""
+    try:
+        major = sys.getwindowsversion().major
+    except Exception:
+        major = 10
+    if major >= 10:
+        return "windows11", u"Windows 10 / 11"
+    return "windows", u"Windows 7 / 8"
+
+
 def load_private_fonts(folder):
     """把随包的字体挂进当前进程（Windows: AddFontResourceEx + FR_PRIVATE）。
 
@@ -4582,7 +4595,28 @@ class SearchWindow:
                          row=index, column=4, sticky="w", padx=(12, 0),
                          pady=(0, 6))
 
+        self._build_platform_footer(page)
         return page
+
+    def _build_platform_footer(self, page):
+        """关于卡片下面一行小字：这版跑在哪个系统上。
+
+        用页面底色（Theme.BG），不是卡片白——贴在卡片外面，底色用错了就是灰底上
+        一块白方块，一眼就看出是贴上去的。
+        """
+        asset, label = _platform_asset()
+        if not asset:
+            return
+        foot = tk.Frame(page, bg=Theme.BG)
+        foot.pack(fill="x", pady=(12, 0))
+        photo = _asset_icon(asset, 18, Theme.MUTED, Theme.BG, tint=False)
+        if photo is not None:
+            icon = tk.Label(foot, image=photo, bg=Theme.BG)
+            icon.image = photo
+            icon.pack(side="left")
+        tk.Label(foot, text=u"%s　·　yytools %s" % (label, APP_VERSION),
+                 bg=Theme.BG, fg=Theme.FAINT,
+                 font=_font(9)).pack(side="left", padx=(8, 0))
 
     def _refresh_settings(self):
         data = self.store.stats()
