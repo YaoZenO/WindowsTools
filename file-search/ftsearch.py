@@ -2466,6 +2466,58 @@ class RoundButton(_BASE_CANVAS):
                              text=self.text, fill=fg, font=self._font)
 
 
+class Chip(_BASE_CANVAS):
+    """圆角小标签，用来放最近搜索这类短词。
+
+    原来是普通 Label，四四方方的，跟界面里其他圆角控件不是一套语言。
+    """
+
+    def __init__(self, master, text, command=None, under=None, height=22,
+                 pad_x=10, font_size=9, **kwargs):
+        import tkinter.font as tkfont
+        under = under or _under_of(master, Theme.BG)
+        self._font = tkfont.Font(family=_ui_font_family or "TkDefaultFont",
+                                 size=font_size)
+        width = self._font.measure(text) + pad_x * 2
+        _BASE_CANVAS.__init__(self, master, width=width, height=height,
+                              bg=under, highlightthickness=0, bd=0,
+                              cursor="hand2", **kwargs)
+        self.text = text
+        self.command = command
+        self.under = under
+        self._chip_w = width
+        self._chip_h = height
+        self._hover = False
+        self._keep = []
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<Button-1>", self._on_click)
+        self._render()
+
+    def _on_enter(self, event=None):
+        self._hover = True
+        self._render()
+
+    def _on_leave(self, event=None):
+        self._hover = False
+        self._render()
+
+    def _on_click(self, event=None):
+        if self.command:
+            self.command(self.text)
+
+    def _render(self):
+        self.delete("all")
+        self._keep = []
+        fill = Theme.BTN_HOVER if self._hover else Theme.BTN
+        photo = _rounded_photo(self._chip_w, self._chip_h, 7, fill, self.under)
+        if photo is not None:
+            self.create_image(0, 0, image=photo, anchor="nw")
+            self._keep.append(photo)
+        self.create_text(self._chip_w / 2.0, self._chip_h / 2.0, text=self.text,
+                         fill=Theme.MUTED, font=self._font)
+
+
 class Segmented(_BASE_CANVAS):
     """分段控件。容器与选中块半径差 3，内外是同心的两圈圆角。"""
 
@@ -3163,56 +3215,62 @@ class Tooltip:
         x = max(8, min(x, max(8, host_w - w - 8)))
         y = max(8, min(y, max(8, host_h - h - 8)))
 
-        under = self._background_at(host, x, y, w, h)
+        edge = _mix(Theme.BORDER, Theme.TEXT, 0.16)
 
+        if IS_WINDOWS:
+            # Windows 上另开一个无边框窗口，用 -transparentcolor 把圆角外层抠掉。
+            # 在主窗口里贴 Canvas 做不到真透明：提示板压到蓝色按钮上时，角上那四块
+            # 只能填成按钮色或卡片色，怎么填都是错的——这就是"圆角没裁干净"的来源。
+            veil = "#fefefe" if Theme.MODE == "light" else "#2c2c2f"
+            top = tk.Toplevel(host)
+            top.overrideredirect(True)
+            top.configure(bg=veil)
+            try:
+                top.attributes("-topmost", True)
+                top.attributes("-transparentcolor", veil)
+            except Exception:
+                pass
+            canvas = tk.Canvas(top, width=w, height=h, bg=veil,
+                               highlightthickness=0, bd=0)
+            canvas.pack()
+            photo = _rounded_photo(w, h, radius, Theme.CARD, veil, border=edge)
+            if photo is not None:
+                canvas.create_image(0, 0, image=photo, anchor="nw")
+                canvas.image = photo
+            canvas.create_text(pad_x, pad_y, text=text, anchor="nw",
+                               fill=Theme.MUTED, font=_font(10), justify="left")
+            top.update_idletasks()
+            top.geometry("%dx%d+%d+%d" % (w, h, host.winfo_rootx() + x,
+                                          host.winfo_rooty() + y))
+            try:
+                top.attributes("-alpha", 0.0)
+                for index in range(1, 4):
+                    top.attributes("-alpha", index / 3.0)
+                    top.update_idletasks()
+            except Exception:
+                pass
+            self.win = top
+            return
+
+        under = self._background_at(host, x, y, w, h)
         layer = getattr(host, "_tooltip_layer", None)
         if layer is None or not layer.winfo_exists():
             layer = tk.Canvas(host, highlightthickness=0, bd=0, bg=under)
             host._tooltip_layer = layer
         layer.delete("all")
         layer.configure(width=w, height=h, bg=under)
-        # 描边比卡片描边深一点：提示板底下往往就是白卡片，太淡会看不出边界
-        edge = _mix(Theme.BORDER, Theme.TEXT, 0.16)
         photo = _rounded_photo(w, h, radius, Theme.CARD, under, border=edge)
         if photo is not None:
             layer.create_image(0, 0, image=photo, anchor="nw")
             layer.tip_photo = photo
         layer.create_text(pad_x, pad_y, text=text, anchor="nw",
                           fill=Theme.MUTED, font=_font(10), justify="left")
-
         layer.place(x=x, y=y, width=w, height=h)
         try:
             layer.lift()
         except Exception:
             pass
         self.win = layer
-
-    def _background_at(self, host, x, y, w, h):
-        """取提示板落点底下的实际底色。
-
-        提示板会压在卡片、列表、页面背景三种地方上，圆角外侧必须和它们同色，
-        否则就是一圈灰角。这里用 winfo_containing 找到落点上真正显示的那个控件，
-        再顺着往上找第一个有实心 bg 的。
-        """
-        for dx, dy in ((2, 2), (w - 3, 2), (2, h - 3), (w // 2, h // 2)):
-            try:
-                sx = host.winfo_rootx() + x + dx
-                sy = host.winfo_rooty() + y + dy
-                widget = host.winfo_containing(sx, sy)
-            except Exception:
-                widget = None
-            while widget is not None:
-                try:
-                    value = widget.cget("bg")
-                except Exception:
-                    value = None
-                if isinstance(value, str) and value.startswith("#") and len(value) in (4, 7):
-                    return value
-                try:
-                    widget = widget.master
-                except Exception:
-                    break
-        return Theme.BG
 
     def hide(self, event=None):
         """延后 60ms 再收，别一离开就硬拔。
@@ -3234,12 +3292,21 @@ class Tooltip:
 
     def _hide_now(self):
         self._hide_job = None
-        if self.win is not None:
-            try:
-                self.win.place_forget()
-            except Exception:
-                pass
-            self.win = None
+        win = self.win
+        self.win = None
+        if win is None:
+            return
+        try:
+            if isinstance(win, tk.Toplevel):
+                # 淡出再销毁：直接 destroy 会硬切一下，alpha 是合成层的事，不掉帧
+                for index in (3, 2, 1, 0):
+                    win.attributes("-alpha", index / 3.0)
+                    win.update_idletasks()
+                win.destroy()
+            else:
+                win.place_forget()
+        except Exception:
+            pass
 
 
 class NavItem(_BASE_CANVAS):
@@ -4262,6 +4329,11 @@ class SearchWindow:
         self.content = tk.Frame(self._host, bg=Theme.BG)
         self.content.pack(side="left", fill="both", expand=True,
                           padx=(34, 26), pady=(18, 18))
+        # 页面容器：place 铺满时用的是宿主控件自身的尺寸，不含 pack 的 padx/pady。
+        # 直接铺在 content 上会把 34/26 的留白吃掉，输入框右端就顶到窗口边缘，
+        # 圆角被切掉——之前"这里不是圆角"就是这么来的。
+        self.page_host = tk.Frame(self.content, bg=Theme.BG)
+        self.page_host.pack(fill="both", expand=True)
 
     def _build_pages(self):
         self.pages["search"] = self._build_search_page()
@@ -4383,7 +4455,7 @@ class SearchWindow:
 
     # ------------------------------------------------------------ 检索页
     def _build_search_page(self):
-        page = tk.Frame(self.content, bg=Theme.BG)
+        page = tk.Frame(self.page_host, bg=Theme.BG)
 
         # 标题留在左上（桌面程序的读法起点），统计贴到同一行的右端：
         # 两行字全堆在左上角才是"头重脚轻"的根源，一行两端就平衡了，
@@ -4562,7 +4634,7 @@ class SearchWindow:
 
     # ------------------------------------------------------------ 系统外观页
     def _build_theme_page(self):
-        page = tk.Frame(self.content, bg=Theme.BG)
+        page = tk.Frame(self.page_host, bg=Theme.BG)
 
         def trailing(holder):
             if system_theme_available():
@@ -4657,7 +4729,7 @@ class SearchWindow:
 
     # ------------------------------------------------------------ 设置页
     def _build_settings_page(self):
-        page = tk.Frame(self.content, bg=Theme.BG)
+        page = tk.Frame(self.page_host, bg=Theme.BG)
         self._page_header(page, "settings")
 
         db_card = RoundPanel(page, border=Theme.BORDER, auto_height=True)
@@ -4748,8 +4820,10 @@ class SearchWindow:
         asset, label = _platform_asset()
         if not asset:
             return
+        # 居中而不是左贴：这行是"落款"，左对齐会跟上面的卡片边缘形成一条硬边，
+        # 居中更像一页的结尾
         foot = tk.Frame(page, bg=Theme.BG)
-        foot.pack(fill="x", pady=(12, 0))
+        foot.pack(pady=(12, 0))
         photo = _asset_icon(asset, 18, Theme.MUTED, Theme.BG, tint=False)
         if photo is not None:
             # bd/padx/pady 全归零：默认 bd=1 会让图标比文字高 2px，
@@ -5335,8 +5409,10 @@ class SearchWindow:
 
     def _render_recent(self):
         """重画最近搜索。输入框里有字时整条隐藏，不跟结果抢地方。"""
-        for chip in self.recent_chips:
-            chip.destroy()
+        # 整条子控件全清掉：只清 chips 的话，每画一次就多留一个「最近」标签，
+        # 点几下搜索框就能堆出七八个"最近 最近 最近…"
+        for child in self.recent_bar.winfo_children():
+            child.destroy()
         self.recent_chips = []
         try:
             recent = list(_load_settings().get("recent") or [])
@@ -5350,13 +5426,8 @@ class SearchWindow:
         tk.Label(self.recent_bar, text=u"最近", bg=Theme.BG, fg=Theme.FAINT,
                  font=_font(9)).pack(side="left", padx=(0, 8))
         for word in recent[:5]:
-            chip = tk.Label(self.recent_bar, text=word, bg=Theme.BTN,
-                            fg=Theme.MUTED, font=_font(9), padx=10, pady=2,
-                            cursor="hand2")
+            chip = Chip(self.recent_bar, word, self._use_recent, under=Theme.BG)
             chip.pack(side="left", padx=(0, 6))
-            chip.bind("<Button-1>", lambda event, w=word: self._use_recent(w))
-            chip.bind("<Enter>", lambda event, c=chip: c.configure(bg=Theme.BTN_HOVER))
-            chip.bind("<Leave>", lambda event, c=chip: c.configure(bg=Theme.BTN))
             self.recent_chips.append(chip)
 
     def _sync_recent_visibility(self):
