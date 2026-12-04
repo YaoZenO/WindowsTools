@@ -66,7 +66,7 @@ def main():
 
 
 SIGNATURE_SRC = SRC_DIR / "yaokit-signature.svg"
-SIGNATURE_W, SIGNATURE_H = 108, 39
+SIGNATURE_W, SIGNATURE_H = 128, 46
 SIGNATURE_INK = {"light": "#151517", "dark": "#F6F2EA"}
 
 
