@@ -1,6 +1,8 @@
-# yytools
+# YaoKit
 
 一个 Windows 工具箱：纯本地运行、不联网、免安装依赖。左侧导航在几个工具之间切换，新工具加一页即可。
+
+这个名字换过两次：`FileSearch` → `yytools` → `YaoKit`。旧名字只留在历史提交和 v0.1.1 的发行包里，程序本身、安装目录、索引库路径都已统一为 `YaoKit`。
 
 ![本地全文检索](docs/screenshots/search-light.png)
 
@@ -27,7 +29,7 @@
 | 平台 | 检索 | 深浅色切换 | 验证状态 |
 | --- | --- | --- | --- |
 | Windows 10 / 11 | ✅ | ✅ | 已验证 |
-| Windows 7 SP1 32 位 | ✅ | 不支持（该系统无全局深浅色） | 已验证：Hyper-V 真机全流程测试，需先装 [KB2533623](https://github.com/YaoZenO/yytools/releases/download/v0.1.1/Windows6.1-KB2533623-x86.msu) 与 KB2999226 |
+| Windows 7 SP1 32 位 | ✅ | 不支持（该系统无全局深浅色） | 已验证：Hyper-V 真机全流程测试，需先装 [KB2533623](https://github.com/YaoZenO/YaoKit/releases/download/v0.1.1/Windows6.1-KB2533623-x86.msu) 与 KB2999226 |
 | macOS 10.14+ | ✅ | ✅（改写 `AppleInterfaceStyle`） | v0.1.1 起由 CI 在 `macos-latest`（arm64）与 `macos-15-intel`（x64）上真实构建，冒烟启动通过；AppleInterfaceStyle 改写逻辑未在实机深度验证 |
 | Linux（银河麒麟 / 中标麒麟 / UOS / Ubuntu） | ✅ | 不支持 | CI 在 Ubuntu 20.04 容器构建并冒烟启动；麒麟实机的双击 `.sh` 行为、系统中文字体名未验证 |
 
@@ -40,19 +42,21 @@
 
 **方式一：下载发行版（推荐）**
 
-到 [Releases](https://github.com/YaoZenO/yytools/releases/latest) 下载最新版，按系统选择：
+到 [Releases](https://github.com/YaoZenO/YaoKit/releases/latest) 下载最新版，按系统选择：
 
 | 系统 | 选哪个文件 |
 | --- | --- |
-| Windows 10 / 11 | `yytools-0.1.1-win10-11-setup.exe`（安装版）或 `yytools-0.1.1-win10-11-portable.zip`（便携版，解压即用） |
-| Windows 7 SP1 32 位 | `yytools-Win7-0.1.1-setup.exe` 或 `yytools-0.1.1-win7-portable.zip` |
-| macOS（Apple Silicon） | `yytools-0.1.1-macos-arm64.dmg` |
-| macOS（Intel） | `yytools-0.1.1-macos-x64.dmg` |
-| Linux（Debian 系 / 银河麒麟 V10 / UOS） | `yytools-0.1.1-linux-amd64.deb` 或 `yytools-0.1.1-linux-portable.tar.gz` |
+| Windows 10 / 11 | `WindowsTools-Win10-11-0.1.1-setup.exe`（安装版）或 `WindowsTools-0.1.1-win10-11-portable.zip`（便携版，解压即用） |
+| Windows 7 SP1 32 位 | `WindowsTools-Win7-0.1.1-setup.exe` 或 `WindowsTools-0.1.1-win7-portable.zip` |
+| macOS（Apple Silicon） | `WindowsTools-0.1.1-macos-arm64.dmg` |
+| macOS（Intel） | `WindowsTools-0.1.1-macos-x64.dmg` |
+| Linux（Debian 系 / 银河麒麟 V10 / UOS） | `WindowsTools-0.1.1-linux-amd64.deb` 或 `WindowsTools-0.1.1-linux-portable.tar.gz` |
+
+v0.1.1 的五类包是在改名之前构建的，文件名仍带旧品牌 `WindowsTools`；装出来的程序窗口标题和 exe 名同样是旧的。改名之后重新构建的包才会用 `YaoKit` 命名。
 
 发行版已内置运行环境，不需要另装 Python。Linux 包基于 Ubuntu 20.04（glibc 2.31）构建，兼容麒麟 V10 / UOS 等较老发行版；更新的发行版可直接使用。macOS / Linux 包由 GitHub Actions 在真实系统上构建并通过启动冒烟测试。
 
-**便携版怎么用**：下载 `.zip` 后**整个解压**到一个有写权限的目录，双击 `yytools.exe` 即可，不要只把 exe 拖出来（运行库在 `_internal\` 里，两者必须在一起），也不要在压缩软件里直接双击。包内自带 `使用说明.txt`；打不开时双击 `诊断.bat`，会生成 `诊断报告.txt`（含依赖版本、目录可写性、索引库位置），把这份文件发出来就能定位问题。索引库写在同目录的 `data\`，该目录不可写（例如放在 Program Files 或只读 U 盘）时自动改用用户数据目录。
+**便携版怎么用**：下载 `.zip` 后**整个解压**到一个有写权限的目录，双击 `YaoKit.exe` 即可，不要只把 exe 拖出来（运行库在 `_internal\` 里，两者必须在一起），也不要在压缩软件里直接双击。包内自带 `使用说明.txt`；打不开时双击 `诊断.bat`，会生成 `诊断报告.txt`（含依赖版本、目录可写性、索引库位置），把这份文件发出来就能定位问题。索引库写在同目录的 `data\`，该目录不可写（例如放在 Program Files 或只读 U 盘）时自动改用用户数据目录。
 
 每个便携包在打包脚本里都做过「解压 → 跑自检 → 跑界面自检」的往返验证，组件缺失会让打包直接失败，不会发出去。
 
@@ -61,7 +65,7 @@
 **方式二：从源码运行（所有平台）**
 
 ```
-git clone https://github.com/YaoZenO/yytools.git
+git clone https://github.com/YaoZenO/YaoKit.git
 ```
 
 需要 Python 3.8 及以上。Windows 上没有 Python 的话，见 `file-search/docs/安装步骤-Windows.txt`（Win7 最后支持的版本是 3.8.10）；麒麟见 `file-search/docs/安装步骤-麒麟.txt`。三个依赖已放在 `file-search/lib/`，不用 `pip install`。
@@ -96,7 +100,7 @@ python ftsearch.py stats
 python ftsearch.py doctor         环境自检，打不开时先跑这个
 ```
 
-索引库位置：便携版在同目录 `data\`，源码运行在 Windows `%LOCALAPPDATA%\yytools\index.db`、Linux `~/.local/share/yytools/index.db`。
+索引库位置：便携版在同目录 `data\`，源码运行在 Windows `%LOCALAPPDATA%\YaoKit\index.db`、Linux `~/.local/share/YaoKit/index.db`。
 
 遇到问题可运行环境自检：`file-search\体检.bat`（Linux 用 `体检.sh`），或 `python ftsearch.py doctor`。
 
@@ -120,7 +124,7 @@ powershell -File theme-switcher\ThemeSwitch.ps1 -Mode light|dark|status
 ## 目录结构
 
 ```
-yytools/
+YaoKit/
 ├─ file-search/               本地检索
 │  ├─ ftsearch.py             主程序（命令行 + 图形界面）
 │  ├─ 启动检索.vbs / .sh       双击启动（Windows 无控制台窗口 / Linux）
@@ -152,12 +156,12 @@ yytools/
 打 Windows 发行版的完整流程：
 
 ```
-.buildenv/Scripts/python.exe -m PyInstaller --noconfirm --distpath dist --workpath build/pyi build/yytools.spec
-.buildenv38/Scripts/python.exe -m PyInstaller --noconfirm --distpath dist-win7 --workpath build/pyi38 build/yytools.spec
-python install/package_portable.py --dist dist/yytools --variant win10-11
-python install/package_portable.py --dist dist-win7/yytools --variant win7
-tools/innosetup/ISCC.exe install/yytools.iss
-tools/innosetup/ISCC.exe install/yytools-win7.iss
+.buildenv/Scripts/python.exe -m PyInstaller --noconfirm --distpath dist --workpath build/pyi build/yaokit.spec
+.buildenv38/Scripts/python.exe -m PyInstaller --noconfirm --distpath dist-win7 --workpath build/pyi38 build/yaokit.spec
+python install/package_portable.py --dist dist/YaoKit --variant win10-11
+python install/package_portable.py --dist dist-win7/YaoKit --variant win7
+tools/innosetup/ISCC.exe install/yaokit.iss
+tools/innosetup/ISCC.exe install/yaokit-win7.iss
 ```
 
 `package_portable.py` 会校验组件、内置使用说明与诊断脚本、跑一遍 doctor 与 selftest，

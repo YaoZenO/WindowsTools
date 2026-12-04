@@ -1,5 +1,5 @@
 ﻿========================================
-        yytools · 使用说明
+        YaoKit · 使用说明
     全文检索 / 系统深浅色，一个窗口
 ========================================
 
@@ -68,9 +68,9 @@
 【六】索引库在哪
 
   Windows：
-    %LOCALAPPDATA%\yytools\index.db
+    %LOCALAPPDATA%\YaoKit\index.db
   麒麟：
-    ~/.local/share/yytools/index.db
+    ~/.local/share/YaoKit/index.db
 
   标题下方显示索引规模（篇数、文件夹数、
   体积）；「设置」页里有完整路径，也能
