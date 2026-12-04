@@ -3987,6 +3987,32 @@ def _resize_rgba(rgba, source, target):
     return out
 
 
+def _wordmark_photo(under):
+    """侧栏左上角的手写签名。
+
+    浅色用黑墨、深色换米白墨，红笔两种底色下都保留；两枚都在构建时渲染好，
+    运行时按当前明暗取用，并按侧栏底色做 alpha 合成。
+    """
+    variant = "dark" if getattr(Theme, "MODE", "light") == "dark" else "light"
+    path = ASSET_DIR / ("wordmark-%s.png" % variant)
+    if not path.is_file():
+        return None
+    key = ("wordmark-%s" % variant, under)
+    owner = getattr(tk, "_default_root", None)
+    if _ASSET_PHOTO_OWNER[0] is not owner:
+        _ASSET_PHOTO_CACHE.clear()
+        _ASSET_PHOTO_OWNER[0] = owner
+    cached = _ASSET_PHOTO_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        width, height, rgba = _decode_png(path.read_bytes())
+    except Exception:
+        return None
+    return _tint_exact("wordmark-%s" % variant, width,
+                       (width, height, rgba), "#000000", under, False, key)
+
+
 def _brand_rgba(variant, size):
     """按明暗取品牌图标位图。
 
@@ -4520,9 +4546,16 @@ class SearchWindow:
 
         head = tk.Frame(bar, bg=Theme.SIDEBAR, padx=22, pady=0)
         head.pack(side="top", fill="x", pady=(24, 20))
-        # 名字只用英文：跨平台、跨编码、任务栏/进程名都对得上，少一层麻烦
-        tk.Label(head, text=u"%s" % APP_NAME, bg=Theme.SIDEBAR, fg=Theme.TEXT,
-                 font=_font(13, "bold"), anchor="w").pack(fill="x")
+        # 手写签名做标识；贴图缺失时退回文字，至少不空着
+        logo = _wordmark_photo(Theme.SIDEBAR)
+        if logo is not None:
+            mark = tk.Label(head, image=logo, bg=Theme.SIDEBAR, bd=0,
+                            highlightthickness=0, padx=0, pady=0)
+            mark.image = logo
+            mark.pack(anchor="w")
+        else:
+            tk.Label(head, text=u"%s" % APP_NAME, bg=Theme.SIDEBAR, fg=Theme.TEXT,
+                     font=_font(13, "bold"), anchor="w").pack(fill="x")
 
         nav = tk.Frame(bar, bg=Theme.SIDEBAR, padx=12)
         nav.pack(side="top", fill="x")

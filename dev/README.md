@@ -12,7 +12,7 @@
 | `shot_win.py` | 在 Windows 真机上渲染并截图，连标题栏一起抓（BitBlt，DPI 感知） |
 | `test_corners.py` | 直接调 `_rounded_photo` 出放大图，专门看圆角与直线的衔接、和描边是不是匀 |
 | `build_icons.py` | 把 `file-search/assets/svg` 的界面图标栅格化成各尺寸 PNG（Edge 无头模式） |
-| `build_app_icons.py` | 把品牌图标渲染成浅色 / 深色两套各尺寸 PNG，并重生成 `build/app.ico` |
+| `build_app_icons.py` | 把品牌图标渲染成浅色 / 深色两套各尺寸 PNG、渲染侧栏手写签名，并重生成 `build/app.ico` |
 
 ## 跑法
 
