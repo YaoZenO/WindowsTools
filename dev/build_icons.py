@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parent.parent
 SVG_DIR = REPO / "file-search" / "assets" / "svg"
 OUT_DIR = REPO / "file-search" / "assets" / "icons"
 EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-SIZES = (12, 16, 24, 48, 96)  # 常用尺寸各渲一份，运行时 1:1 取用，避免缩放发虚
+SIZES = (8, 12, 16, 24, 48, 96)  # 常用尺寸各渲一份，运行时 1:1 取用，避免缩放发虚
 
 HTML = """<!DOCTYPE html><html><head><meta charset="utf-8">
 <style>
