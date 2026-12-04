@@ -6,8 +6,8 @@
 "双击没反应"。现在把「组件齐不齐」「解压出来还能不能跑」变成脚本里的断言。
 
 用法：
-    python install/package_portable.py --dist dist/yytools --variant win10-11
-    python install/package_portable.py --dist dist-win7/yytools --variant win7
+    python install/package_portable.py --dist dist/YaoKit --variant win10-11
+    python install/package_portable.py --dist dist-win7/YaoKit --variant win7
 
 做的事：
     1. 检查产物里该有的东西（exe、运行库目录、lib 下的 pypdf/olefile/xlrd、data）
@@ -33,17 +33,17 @@ STAGE_ROOT = ROOT / "_dist_stage"
 
 REQUIRED_LIBS = ("pypdf", "olefile", "xlrd")
 
-README = u"""yytools 便携绿色版 使用说明
+README = u"""YaoKit 便携绿色版 使用说明
 ========================================
 
 一、怎么运行
-  1. 先把压缩包整个解压到一个你有写权限的文件夹，例如 D:\\yytools。
+  1. 先把压缩包整个解压到一个你有写权限的文件夹，例如 D:\\YaoKit。
      不要在压缩软件里直接双击 exe。
-  2. 双击 yytools.exe 启动。不需要安装，也不需要装 Python。
+  2. 双击 YaoKit.exe 启动。不需要安装，也不需要装 Python。
   3. 整个文件夹可以搬到 U 盘或别的电脑，拷走就能用。
 
 二、文件夹里都是什么
-  yytools.exe                       主程序
+  YaoKit.exe                        主程序
   _internal\\（或本目录下的 .dll / .pyd）   运行环境：Python、界面库、解析库
   data\\                                  索引库与界面设置，删掉等于清空索引
   诊断.bat                               打不开时双击它，生成「诊断报告.txt」
@@ -51,7 +51,7 @@ README = u"""yytools 便携绿色版 使用说明
 
 三、打不开怎么办
   1. 先双击 诊断.bat，把它生成的「诊断报告.txt」发给开发者。
-  2. 只把 yytools.exe 单独拷出去是打不开的：它旁边的运行库要一起带走。
+  2. 只把 YaoKit.exe 单独拷出去是打不开的：它旁边的运行库要一起带走。
   3. 首次启动如果弹出「需要重建索引」，点「是」即可，之后不用再管。
 
 四、索引放在哪里
@@ -75,14 +75,14 @@ chcp 936 >nul
 cd /d "%~dp0"
 echo 正在检查运行环境，请稍候……
 echo.
-"%~dp0yytools.exe" doctor
+"%~dp0YaoKit.exe" doctor
 echo.
 if exist "%~dp0诊断报告.txt" (
     start "" notepad "%~dp0诊断报告.txt"
     goto :eof
 )
-if exist "%LOCALAPPDATA%\\yytools\\诊断报告.txt" (
-    start "" notepad "%LOCALAPPDATA%\\yytools\\诊断报告.txt"
+if exist "%LOCALAPPDATA%\\YaoKit\\诊断报告.txt" (
+    start "" notepad "%LOCALAPPDATA%\\YaoKit\\诊断报告.txt"
     goto :eof
 )
 echo 没有生成报告文件，请把上面的文字截图发给开发者。
@@ -98,8 +98,8 @@ def fail(message):
 def check_dist(dist):
     """产物必须齐全。PyInstaller 6 用 _internal 装运行库，5.x 直接平铺。"""
     dist = Path(dist)
-    if not (dist / "yytools.exe").is_file():
-        fail("找不到 yytools.exe：%s" % dist)
+    if not (dist / "YaoKit.exe").is_file():
+        fail("找不到 YaoKit.exe：%s" % dist)
     internal = dist / "_internal"
     vendor_dir = internal if internal.is_dir() else dist
     for pattern in ("python3*.dll",):
@@ -126,7 +126,7 @@ def write_text(path, text, encoding):
 
 
 def stage(dist, variant, name):
-    stage_dir = STAGE_ROOT / name / "yytools"
+    stage_dir = STAGE_ROOT / name / "YaoKit"
     if stage_dir.parent.exists():
         shutil.rmtree(str(stage_dir.parent))
     shutil.copytree(str(dist), str(stage_dir),
@@ -155,7 +155,7 @@ def stage(dist, variant, name):
 
 
 def run_exe(stage_dir, args, timeout=300):
-    exe = stage_dir / "yytools.exe"
+    exe = stage_dir / "YaoKit.exe"
     flags = 0x08000000 if os.name == "nt" else 0   # CREATE_NO_WINDOW
     try:
         proc = subprocess.run([str(exe)] + args, cwd=str(stage_dir),
@@ -209,7 +209,7 @@ def clean_runtime(stage_dir):
 
 
 def make_zip(top_dir, zip_path):
-    """压成一个以 yytools/ 为顶层目录的 zip（解压后直接看到 exe 和 _internal）。"""
+    """压成一个以 YaoKit/ 为顶层目录的 zip（解压后直接看到 exe 和 _internal）。"""
     top_dir = Path(top_dir)
     base = top_dir.parent
     zip_path.parent.mkdir(parents=True, exist_ok=True)
@@ -232,9 +232,9 @@ def verify_zip(zip_path, label):
     try:
         with zipfile.ZipFile(str(zip_path)) as zf:
             zf.extractall(str(temp))
-        root = temp / "yytools"
-        if not (root / "yytools.exe").is_file():
-            fail("%s 解压后没有 yytools.exe（压缩包层级不对）" % label)
+        root = temp / "YaoKit"
+        if not (root / "YaoKit.exe").is_file():
+            fail("%s 解压后没有 YaoKit.exe（压缩包层级不对）" % label)
         verify_runs(root, label + " 解压后")
     finally:
         shutil.rmtree(str(temp), ignore_errors=True)
@@ -249,7 +249,7 @@ def sha256_of(path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="打包 yytools 绿色版并验证")
+    parser = argparse.ArgumentParser(description="打包 YaoKit 绿色版并验证")
     parser.add_argument("--dist", required=True, help="PyInstaller 产物目录")
     parser.add_argument("--variant", required=True,
                         choices=("win10-11", "win7"), help="目标平台")
@@ -262,7 +262,7 @@ def main():
     dist = Path(args.dist).resolve()
     if not dist.is_dir():
         fail("产物目录不存在：%s" % dist)
-    name = "yytools-%s-%s-portable" % (args.version, args.variant)
+    name = "YaoKit-%s-%s-portable" % (args.version, args.variant)
     outdir = Path(args.outdir)
 
     print("打包 %s" % name)

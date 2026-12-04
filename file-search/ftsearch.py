@@ -13,8 +13,8 @@ SQLite 3.34 才有的 trigram 分词器，因此 Python 3.8 自带的 SQLite 3.3
     python ftsearch.py selftest        界面自检（不显示窗口）
 
 索引文件默认存放位置：
-  Windows  %LOCALAPPDATA%\\yytools\\index.db
-  Linux    ~/.local/share/yytools/index.db（遵循 XDG 规范）
+  Windows  %LOCALAPPDATA%\\YaoKit\\index.db
+  Linux    ~/.local/share/YaoKit/index.db（遵循 XDG 规范）
 正文抽取：纯文本/Office 2007+/PDF 只用标准库与 pypdf；97-2003 与 WPS 的老格式
 （doc/xls/ppt/wps/et/dps）由同目录 lib 下的 olefile、xlrd 完成，均为纯 Python，免安装。
 本文件同时兼容 Windows（7/10/11）与 Linux（银河麒麟、中标麒麟、UOS、Ubuntu）。
@@ -37,6 +37,7 @@ import zipfile
 import zlib
 from pathlib import Path
 
+APP_NAME = "YaoKit"
 APP_TITLE = "本地全文检索"
 APP_VERSION = "0.1.1"
 SCHEMA_VERSION = "3"
@@ -95,18 +96,20 @@ def _default_data_dir():
         base = str(Path.home() / "Library" / "Application Support")
     else:
         base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    # 改名之前索引放在 FileSearch 目录里；这里做一次性搬家，
-    # 否则老用户升级后等于索引清零，还得重新点一遍文件夹
-    legacy = Path(base) / "FileSearch"
-    renamed = Path(base) / "yytools"
-    if legacy.is_dir() and not renamed.exists():
-        try:
-            legacy.rename(renamed)
-        except Exception:
-            pass
+    # 应用改过两次名：FileSearch → yytools → YaoKit。这里做一次性搬家，
+    # 否则老用户升级后等于索引清零，还得重新点一遍文件夹。
+    # 目标目录已存在时不动，避免两份索引混在一起。
+    target = Path(base) / APP_NAME
+    for legacy_name in ("yytools", "FileSearch"):
+        legacy = Path(base) / legacy_name
+        if legacy.is_dir() and not target.exists():
+            try:
+                legacy.rename(target)
+            except Exception:
+                pass
 
-    candidates.append(Path(base) / "yytools")
-    candidates.append(Path(tempfile.gettempdir()) / "yytools")
+    candidates.append(Path(base) / APP_NAME)
+    candidates.append(Path(tempfile.gettempdir()) / APP_NAME)
 
     for candidate in candidates:
         if _writable_dir(candidate):
@@ -1262,7 +1265,7 @@ def _collect_doctor_report():
 
     用户报「打不开」的时候，没有这份东西就只能靠猜；有了它，缺什么一眼可见。
     """
-    report = [u"yytools 自检报告", u"-" * 40]
+    report = [u"%s 自检报告" % APP_NAME, u"-" * 40]
     problems = []
     frozen = bool(getattr(sys, "frozen", False))
     report.append(u"版本：%s（索引结构 %s）" % (APP_VERSION, SCHEMA_VERSION))
@@ -1391,7 +1394,7 @@ def _report_fatal(detail, log_path):
         from tkinter import messagebox
         root = tk.Tk()
         root.withdraw()
-        messagebox.showerror(u"yytools 启动失败", message)
+        messagebox.showerror(u"%s 启动失败" % APP_NAME, message)
         root.destroy()
     except Exception:
         try:
@@ -4330,7 +4333,7 @@ class SearchWindow:
         saved = _load_settings()
         mode = saved.get("mode") or saved.get("theme") or "light"
 
-        root.title(u"yytools")
+        root.title(u"%s" % APP_NAME)
         root.geometry("1180x760")
         root.minsize(1020, 660)
         resolve_ui_font(root)
@@ -4450,7 +4453,7 @@ class SearchWindow:
         head = tk.Frame(bar, bg=Theme.SIDEBAR, padx=22, pady=0)
         head.pack(side="top", fill="x", pady=(24, 20))
         # 名字只用英文：跨平台、跨编码、任务栏/进程名都对得上，少一层麻烦
-        tk.Label(head, text=u"yytools", bg=Theme.SIDEBAR, fg=Theme.TEXT,
+        tk.Label(head, text=u"%s" % APP_NAME, bg=Theme.SIDEBAR, fg=Theme.TEXT,
                  font=_font(13, "bold"), anchor="w").pack(fill="x")
 
         nav = tk.Frame(bar, bg=Theme.SIDEBAR, padx=12)
@@ -4916,7 +4919,7 @@ class SearchWindow:
                             highlightthickness=0, padx=0, pady=0)
             icon.image = photo
             icon.pack(side="left")
-        tk.Label(foot, text=u"%s　·　yytools %s" % (label, APP_VERSION),
+        tk.Label(foot, text=u"%s　·　%s %s" % (label, APP_NAME, APP_VERSION),
                  bg=Theme.BG, fg=Theme.FAINT, bd=0, highlightthickness=0,
                  font=_font(9)).pack(side="left", padx=(8, 0))
 
