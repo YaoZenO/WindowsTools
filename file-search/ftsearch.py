@@ -4516,7 +4516,7 @@ class SearchWindow:
                          bg=Theme.FIELD)
 
         # 用图标而不是字符 ×：字符的墨迹重心天生偏左上，怎么调 padx 都"左右不齐"
-        self.clear_btn = tk.Canvas(box, width=18, height=18, bg=Theme.FIELD,
+        self.clear_btn = tk.Canvas(box, width=22, height=22, bg=Theme.FIELD,
                                    highlightthickness=0, bd=0, cursor="hand2")
         self.clear_btn.bind("<Button-1>", lambda event: self.clear_search())
         self.clear_btn.bind("<Enter>", lambda event: self._paint_clear_button(True))
@@ -5322,12 +5322,22 @@ class SearchWindow:
         self._sync_clear_button()
 
     def _paint_clear_button(self, hover=False):
-        photo = _asset_icon("x-glass", 15,
-                            Theme.TEXT if hover else Theme.FAINT, Theme.FIELD)
+        """画清除按钮：悬停时给一个圆底，平时只有图标。
+
+        15px 的线稿图标在浅灰上跟"文字 ×"几乎没区别，所以底色用 MUTED、
+        尺寸提到 16，再加一层悬停圆底，才像一个能点的控件。
+        """
+        self.clear_btn.delete("all")
+        if hover:
+            disc = _rounded_photo(20, 20, 10, Theme.BTN_HOVER, Theme.FIELD)
+            if disc is not None:
+                self.clear_btn.create_image(1, 1, image=disc, anchor="nw")
+                self.clear_btn.disc = disc
+        photo = _asset_icon("x-glass", 16,
+                            Theme.TEXT if hover else Theme.MUTED, Theme.FIELD)
         if photo is None:
             return
-        self.clear_btn.delete("all")
-        self.clear_btn.create_image(9, 9, image=photo, anchor="center")
+        self.clear_btn.create_image(11, 11, image=photo, anchor="center")
         self.clear_btn.image = photo
 
     def _sync_clear_button(self):
