@@ -2526,15 +2526,14 @@ class Chip(_BASE_CANVAS):
         text_w = self._chip_w - self.X_ZONE
         self.create_text(self._pad_x, self._chip_h / 2.0, text=self.text,
                          fill=Theme.MUTED, font=self._font, anchor="w")
-        # 右上角的 ×：两条 45 度短线，不画满，留一点呼吸
+        # 右上角的 ×：跟搜索框用同一枚 x-glass 图标，别一处图标一处手画线
         cx = self._chip_w - self.X_ZONE / 2.0 - 1
         cy = 7
-        arm = 3
         color = Theme.FAINT if not self._hover else Theme.MUTED
-        self.create_line(cx - arm, cy - arm, cx + arm, cy + arm, fill=color,
-                         width=1, capstyle="round")
-        self.create_line(cx - arm, cy + arm, cx + arm, cy - arm, fill=color,
-                         width=1, capstyle="round")
+        mark = _asset_icon("x-glass", 10, color, fill)
+        if mark is not None:
+            self.create_image(cx, cy, image=mark, anchor="center")
+            self._keep.append(mark)
 
 
 class Segmented(_BASE_CANVAS):
@@ -2881,19 +2880,61 @@ def _decode_png(data):
     return width, height, out
 
 
-def _load_asset(name):
-    """按名字加载 assets/icons 下的 PNG，解出 RGBA 并缓存。"""
-    if name in _ASSET_CACHE:
-        return _ASSET_CACHE[name]
-    path = ASSET_DIR / ("%s.png" % name)
+def _load_asset(name, size=None):
+    """按名字加载 assets/icons 下的 PNG，解出 RGBA 并缓存。
+
+    优先用按尺寸预渲染的 `name_16.png` 这种文件：1:1 取用不缩放，笔画才不糊；
+    没有的话退回单张大图，交给下面的降采样。
+    """
+    key = (name, size)
+    if key in _ASSET_CACHE:
+        return _ASSET_CACHE[key]
+    candidates = []
+    if size:
+        candidates.append(ASSET_DIR / ("%s_%d.png" % (name, size)))
+    candidates.append(ASSET_DIR / ("%s.png" % name))
+    # 尺寸没预渲染就退到大图，交给降采样：不留这条兜底的话，
+    # 像 17px 这种非标准尺寸会直接取不到图，界面上就是空白
+    for fallback in (96, 48, 24, 16, 12):
+        candidates.append(ASSET_DIR / ("%s_%d.png" % (name, fallback)))
     result = None
-    if path.is_file():
-        try:
-            result = _decode_png(path.read_bytes())
-        except Exception:
-            result = None
-    _ASSET_CACHE[name] = result
+    for path in candidates:
+        if path.is_file():
+            try:
+                result = _decode_png(path.read_bytes())
+                break
+            except Exception:
+                result = None
+    _ASSET_CACHE[key] = result
     return result
+
+
+def _tint_exact(name, size, source, color, under, tint, key):
+    """按原尺寸上色：只做 alpha 混合，不重采样。"""
+    width, height, rgba = source
+    fg = _rgb(color)
+    bg = _rgb(under)
+    rows = []
+    for y in range(height):
+        cells = []
+        base = y * width * 4
+        for x in range(width):
+            index = base + x * 4
+            alpha = rgba[index + 3] / 255.0
+            if tint:
+                red = int(fg[0] * alpha + bg[0] * (1 - alpha) + 0.5)
+                green = int(fg[1] * alpha + bg[1] * (1 - alpha) + 0.5)
+                blue = int(fg[2] * alpha + bg[2] * (1 - alpha) + 0.5)
+            else:
+                red = int(rgba[index] * alpha + bg[0] * (1 - alpha) + 0.5)
+                green = int(rgba[index + 1] * alpha + bg[1] * (1 - alpha) + 0.5)
+                blue = int(rgba[index + 2] * alpha + bg[2] * (1 - alpha) + 0.5)
+            cells.append("#%02x%02x%02x" % (red, green, blue))
+        rows.append(" ".join(cells))
+    image = tk.PhotoImage(width=width, height=height)
+    image.put("{" + "} {".join(rows) + "}", to=(0, 0))
+    _ASSET_PHOTO_CACHE[key] = image
+    return image
 
 
 def _asset_icon(name, size, color, under, tint=True):
@@ -2914,9 +2955,13 @@ def _asset_icon(name, size, color, under, tint=True):
     cached = _ASSET_PHOTO_CACHE.get(key)
     if cached is not None:
         return cached
-    source = _load_asset(name)
+    source = _load_asset(name, size)
+    exact = (ASSET_DIR / ("%s_%d.png" % (name, size))).is_file()
     if source is None:
         return None
+    if exact:
+        # 尺寸正好，别再裁边缩放：放大镜下一看就糊
+        return _tint_exact(name, size, source, color, under, tint, key)
     width, height, rgba = source
 
     # 先裁掉四周的透明留白，再按内容等比铺满目标尺寸。

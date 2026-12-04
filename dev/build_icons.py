@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parent.parent
 SVG_DIR = REPO / "file-search" / "assets" / "svg"
 OUT_DIR = REPO / "file-search" / "assets" / "icons"
 EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-SIZE = 96  # 2x~6x 冗余：运行时按需要的尺寸再降采样
+SIZES = (12, 16, 24, 48, 96)  # 常用尺寸各渲一份，运行时 1:1 取用，避免缩放发虚
 
 HTML = """<!DOCTYPE html><html><head><meta charset="utf-8">
 <style>
@@ -26,16 +26,16 @@ HTML = """<!DOCTYPE html><html><head><meta charset="utf-8">
 """
 
 
-def render(name, svg_text):
-    html = HTML % {"size": SIZE, "svg": svg_text}
+def render(name, svg_text, size):
+    html = HTML % {"size": size, "svg": svg_text}
     with tempfile.TemporaryDirectory() as tmp:
         page = Path(tmp) / "icon.html"
         page.write_text(html, encoding="utf-8")
-        out = OUT_DIR / ("%s.png" % name)
+        out = OUT_DIR / ("%s_%d.png" % (name, size))
         cmd = [
             EDGE, "--headless=new", "--disable-gpu", "--hide-scrollbars",
             "--default-background-color=00000000",
-            "--window-size=%d,%d" % (SIZE, SIZE),
+            "--window-size=%d,%d" % (size, size),
             "--screenshot=%s" % out,
             "file:///%s" % page.as_posix(),
         ]
@@ -48,9 +48,11 @@ def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     for svg in sorted(SVG_DIR.glob("*.svg")):
         name = svg.stem.replace("-duotone", "").replace("-glass-outline", "")
-        out = render(name, svg.read_text(encoding="utf-8"))
-        size = out.stat().st_size if out.exists() else 0
-        print("%-16s -> %-18s %5d B" % (svg.name, out.name, size))
+        text = svg.read_text(encoding="utf-8")
+        for size in SIZES:
+            out = render(name, text, size)
+            print("%-18s %3dpx %6d B" % (out.name, size,
+                                         out.stat().st_size if out.exists() else 0))
 
 
 if __name__ == "__main__":
