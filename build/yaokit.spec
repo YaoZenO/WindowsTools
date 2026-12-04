@@ -14,7 +14,7 @@ a = Analysis(
     # 它依赖的标准库（secrets）就不会被收进来 —— 打包版里 PDF 会静默失效。
     pathex=[SRC, LIB],
     binaries=[],
-    datas=[(LIB, 'lib')],
+    datas=[(LIB, 'lib'), (os.path.join(SRC, 'assets'), 'assets')],
     hiddenimports=['secrets'],
     hookspath=[],
     hooksconfig={},

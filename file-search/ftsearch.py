@@ -3717,7 +3717,8 @@ def set_titlebar_dark(root, dark):
         pass
 
 
-ICON_TAG = "v25"
+ICON_TAG = "v26"
+BRAND_ICON_SIZES = (16, 32, 48, 64, 128, 256)
 
 
 def _icon_gradient(tx, ty):
@@ -3932,10 +3933,8 @@ def _dib_bytes(size, rgba):
     return header + bytes(body) + b"\x00" * (mask_row * size)
 
 
-def _ico_bytes(sizes):
-    frames = []
-    for size in sizes:
-        frames.append((size, _dib_bytes(size, _icon_frame(size))))
+def _ico_blob(frames):
+    """把 (尺寸, DIB 数据) 列表拼成一个 .ico。"""
     head = struct.pack("<HHH", 0, 1, len(frames))
     offset = 6 + 16 * len(frames)
     entries = b""
@@ -3948,32 +3947,125 @@ def _ico_bytes(sizes):
     return head + entries + blob
 
 
-def _ensure_icon_files():
-    """把图标落到数据目录，返回 (png 路径, ico 路径)。
+def _ico_bytes(sizes):
+    frames = []
+    for size in sizes:
+        frames.append((size, _dib_bytes(size, _icon_frame(size))))
+    return _ico_blob(frames)
+
+
+def _resize_rgba(rgba, source, target):
+    """方图缩放到目标边长，盒式平均。只在缺对应尺寸的预渲染图时兜底。"""
+    out = bytearray(target * target * 4)
+    scale = float(source) / target
+    for y in range(target):
+        y0 = int(y * scale)
+        y1 = min(source, max(y0 + 1, int((y + 1) * scale)))
+        for x in range(target):
+            x0 = int(x * scale)
+            x1 = min(source, max(x0 + 1, int((x + 1) * scale)))
+            acc = [0, 0, 0, 0]
+            count = 0
+            for sy in range(y0, y1):
+                base = sy * source * 4
+                for sx in range(x0, x1):
+                    index = base + sx * 4
+                    alpha = rgba[index + 3]
+                    acc[0] += rgba[index] * alpha
+                    acc[1] += rgba[index + 1] * alpha
+                    acc[2] += rgba[index + 2] * alpha
+                    acc[3] += alpha
+                    count += 1
+            if not count:
+                continue
+            total_alpha = acc[3] or 1
+            offset = (y * target + x) * 4
+            out[offset] = acc[0] // total_alpha
+            out[offset + 1] = acc[1] // total_alpha
+            out[offset + 2] = acc[2] // total_alpha
+            out[offset + 3] = acc[3] // count
+    return out
+
+
+def _brand_rgba(variant, size):
+    """按明暗取品牌图标位图。
+
+    源文件由 dev/build_app_icons.py 从 SVG 预渲染成各尺寸 PNG，这里 1:1 取用，
+    曲线边缘才不会糊。文件缺失时退回老的自绘图标，至少界面上还有个图标。
+    """
+    for candidate in (size, 64, 128, 256, 48, 32, 24, 16):
+        path = ASSET_DIR / ("appicon-%s_%d.png" % (variant, candidate))
+        if not path.is_file():
+            continue
+        try:
+            width, height, rgba = _decode_png(path.read_bytes())
+        except Exception:
+            continue
+        if width == size and height == size:
+            return rgba
+        if width == height and width > 0:
+            return _resize_rgba(rgba, width, size)
+    return _icon_frame(size)
+
+
+def _ensure_icon_files(variant="light"):
+    """把指定明暗的图标落到数据目录，返回 (png 路径, ico 路径)。
 
     任务栏图标要 .ico（带透明通道），Tk 的 iconbitmap 只认文件；窗口图标
-    用同一套生成的 PNG。文件按版本号命名，换了图标设计重新生成即可。
+    用同一套生成的 PNG。文件名带明暗与版本号，换了设计重新生成即可。
     """
-    png_path = DATA_DIR / ("app-%s.png" % ICON_TAG)
-    ico_path = DATA_DIR / ("app-%s.ico" % ICON_TAG)
+    png_path = DATA_DIR / ("app-%s-%s.png" % (ICON_TAG, variant))
+    ico_path = DATA_DIR / ("app-%s-%s.ico" % (ICON_TAG, variant))
     try:
         if not DATA_DIR.is_dir():
             DATA_DIR.mkdir(parents=True, exist_ok=True)
         if not png_path.is_file():
-            png_path.write_bytes(_png_bytes(256, _icon_rgba(256)))
+            png_path.write_bytes(_png_bytes(256, _brand_rgba(variant, 256)))
         if IS_WINDOWS and not ico_path.is_file():
-            ico_path.write_bytes(_ico_bytes((16, 32, 48, 64, 128, 256)))
+            frames = [(size, _dib_bytes(size, _brand_rgba(variant, size)))
+                      for size in BRAND_ICON_SIZES]
+            ico_path.write_bytes(_ico_blob(frames))
     except Exception:
         pass
     return (png_path if png_path.is_file() else None,
             ico_path if ico_path.is_file() else None)
 
 
+def _push_window_icon(root, ico_path):
+    """再推一次 WM_SETICON。
+
+    Tk 的 iconbitmap 只改窗口自己的图标，任务栏和 Alt+Tab 用的是
+    ICON_BIG/ICON_SMALL 这两个槽位，改明暗之后要显式推一遍才会跟着换。
+    """
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetParent(root.winfo_id())
+        if not hwnd:
+            return
+        image_icon, lr_loadfromfile, lr_defaultsize = 1, 0x0010, 0x0040
+        wm_seticon, icon_small, icon_big = 0x0080, 0, 1
+        user32.LoadImageW.restype = ctypes.c_void_p
+        hicon = user32.LoadImageW(None, str(ico_path), image_icon, 0, 0,
+                                  lr_loadfromfile | lr_defaultsize)
+        if not hicon:
+            return
+        user32.SendMessageW(hwnd, wm_seticon, icon_big, hicon)
+        user32.SendMessageW(hwnd, wm_seticon, icon_small, hicon)
+        # 句柄交出去之后不能再销毁，留引用防止被回收
+        handles = getattr(root, "_icon_handles", [])
+        handles.append(hicon)
+        root._icon_handles = handles
+    except Exception:
+        pass
+
+
 def build_app_icon():
     """窗口图标。优先用生成好的 PNG，失败时退成一个实心底色方块。"""
     if not _TK_OK:
         return None
-    png_path, _ = _ensure_icon_files()
+    variant = "dark" if getattr(Theme, "MODE", "light") == "dark" else "light"
+    png_path, _ = _ensure_icon_files(variant)
     if png_path is not None:
         try:
             return tk.PhotoImage(file=str(png_path))
@@ -3982,6 +4074,7 @@ def build_app_icon():
     image = tk.PhotoImage(width=32, height=32)
     image.put(Theme.ACCENT, to=(0, 0, 32, 32))
     return image
+
 
 
 
@@ -4340,22 +4433,11 @@ class SearchWindow:
         Theme.apply("mac", mode)
         _setup_style()
         root.configure(bg=Theme.BG)
-        # Windows 上只走 ICO：任务栏和 Alt+Tab 只认 WM_SETICON 这个口，
-        # iconphoto 塞过去也还是会被系统换成 exe 的默认图标，两条路反而容易不一致
-        if IS_WINDOWS:
-            try:
-                _, ico_path = _ensure_icon_files()
-                if ico_path is not None:
-                    root.iconbitmap(default=str(ico_path))
-            except Exception:
-                pass
-        else:
-            self._icon = build_app_icon()
-            if self._icon is not None:
-                try:
-                    root.iconphoto(True, self._icon)
-                except Exception:
-                    pass
+        # 图标有浅色 / 深色两枚，跟着窗口明暗换。标题栏颜色本来就跟着窗口
+        # 明暗走，图标跟同一路信号，才不会出现深色图标贴在浅色标题栏上。
+        # Windows 只走 ICO：任务栏和 Alt+Tab 只认 WM_SETICON 这个口，
+        # iconphoto 塞过去也还是会被系统换成 exe 的默认图标。
+        self.apply_window_icon()
         set_titlebar_dark(root, Theme.MODE == "dark")
 
         self._build_all()
@@ -5232,6 +5314,38 @@ class SearchWindow:
         """旧名字，保留给验证脚本调用。"""
         self._apply_theme(mode=mode)
 
+    def apply_window_icon(self, dark=None):
+        """窗口图标跟着当前明暗换成对应的那一枚。
+
+        本程序的明暗是独立记忆的，跟系统全局设置并不总是一致；标题栏与任务栏
+        又都按窗口自己的明暗渲染，所以图标跟窗口走，而不是跟全局设置走。
+        """
+        if dark is None:
+            dark = (Theme.MODE == "dark")
+        variant = "dark" if dark else "light"
+        if getattr(self, "_icon_variant", None) == variant:
+            return
+        png_path, ico_path = _ensure_icon_files(variant)
+        if IS_WINDOWS:
+            if ico_path is None:
+                return
+            try:
+                self.root.iconbitmap(default=str(ico_path))
+                self.root.iconbitmap(str(ico_path))
+            except Exception:
+                pass
+            _push_window_icon(self.root, ico_path)
+        else:
+            if png_path is None:
+                return
+            try:
+                image = tk.PhotoImage(file=str(png_path))
+                self.root.iconphoto(True, image)
+                self._icon = image
+            except Exception:
+                return
+        self._icon_variant = variant
+
     def _apply_theme(self, mode=None, style=None, note=None):
         """换明暗。分帧重建界面，别把事件循环堵死。
 
@@ -5260,6 +5374,7 @@ class SearchWindow:
         self._host = self._stage
         self.root.configure(bg=Theme.BG)
         set_titlebar_dark(self.root, Theme.MODE == "dark")
+        self.apply_window_icon(dark=(Theme.MODE == "dark"))
         self._ready = False
         self._rebuild_queue = [self._step_reset, self._step_shell,
                                self._step_page_search, self._step_page_theme,

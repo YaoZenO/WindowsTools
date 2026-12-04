@@ -35,6 +35,7 @@ jobs:
             --hidden-import ipaddress \
             --hidden-import secrets \
             --add-data "file-search/lib:lib" \
+            --add-data "file-search/assets:assets" \
             --paths file-search \
             --paths file-search/lib \
             --distpath dist --workpath build/pyi \
