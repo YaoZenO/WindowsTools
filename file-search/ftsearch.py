@@ -4060,20 +4060,6 @@ def _push_window_icon(root, ico_path):
         pass
 
 
-def build_app_icon():
-    """窗口图标。优先用生成好的 PNG，失败时退成一个实心底色方块。"""
-    if not _TK_OK:
-        return None
-    variant = "dark" if getattr(Theme, "MODE", "light") == "dark" else "light"
-    png_path, _ = _ensure_icon_files(variant)
-    if png_path is not None:
-        try:
-            return tk.PhotoImage(file=str(png_path))
-        except Exception:
-            pass
-    image = tk.PhotoImage(width=32, height=32)
-    image.put(Theme.ACCENT, to=(0, 0, 32, 32))
-    return image
 
 
 
@@ -5319,8 +5305,13 @@ class SearchWindow:
 
         本程序的明暗是独立记忆的，跟系统全局设置并不总是一致；标题栏与任务栏
         又都按窗口自己的明暗渲染，所以图标跟窗口走，而不是跟全局设置走。
+
+        macOS 例外：Dock 图标取自 .app 包内的 icns，运行期换不掉，而且这个
+        包里放的也是浅色那一枚，所以这里固定用浅色，免得干一份没有效果的事。
         """
-        if dark is None:
+        if IS_MACOS:
+            dark = False
+        elif dark is None:
             dark = (Theme.MODE == "dark")
         variant = "dark" if dark else "light"
         if getattr(self, "_icon_variant", None) == variant:
