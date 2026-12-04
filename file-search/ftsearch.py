@@ -2472,7 +2472,7 @@ class Chip(_BASE_CANVAS):
     原来是普通 Label，四四方方的，跟界面里其他圆角控件不是一套语言。
     """
 
-    X_ZONE = 14
+    X_ZONE = 18
 
     def __init__(self, master, text, command=None, under=None, height=22,
                  pad_x=10, font_size=9, on_delete=None, **kwargs):
@@ -2527,10 +2527,11 @@ class Chip(_BASE_CANVAS):
         self.create_text(self._pad_x, self._chip_h / 2.0, text=self.text,
                          fill=Theme.MUTED, font=self._font, anchor="w")
         # 右上角的 ×：跟搜索框用同一枚 x-glass 图标，别一处图标一处手画线
-        cx = self._chip_w - self.X_ZONE / 2.0 - 1
-        cy = 6
-        color = Theme.FAINT if not self._hover else Theme.MUTED
-        mark = _asset_icon("x-glass", 8, color, fill)
+        # 摆在真正的右上角，尺寸给到 12px：8px 太小，鼠标准不到
+        cx = self._chip_w - 9
+        cy = 7
+        color = Theme.MUTED if self._hover else Theme.FAINT
+        mark = _asset_icon("x-glass", 12, color, fill)
         if mark is not None:
             self.create_image(cx, cy, image=mark, anchor="center")
             self._keep.append(mark)
