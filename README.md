@@ -152,6 +152,7 @@ YaoKit/
 - 界面是 tkinter + ttk。加工具只需在 `SearchWindow.PAGES` 登记一项，并写一个 `_build_xxx_page`。
 - 改完界面先跑 `dev/` 下的 `verify_ui.py` 和 `verify_system_theme.py`，再截图确认。设置 `WT_HIDDEN=1` 时窗口全透明，不占桌面。
 - 改了索引或检索逻辑，先跑 `python dev/test_search.py`（30 秒内跑完，不碰真实索引库）。
+- 图标源文件是 `file-search/assets/svg/yaokit-icon-light.svg` 与 `yaokit-icon-dark.svg`，改完跑 `python dev/build_app_icons.py`，会重出两套各尺寸 PNG 和 `build/app.ico`。
 
 打 Windows 发行版的完整流程：
 
