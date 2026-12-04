@@ -4515,14 +4515,12 @@ class SearchWindow:
         _draw_named_icon(glass, "search", 0, 0, 18, Theme.FAINT, 1.5,
                          bg=Theme.FIELD)
 
-        self.clear_btn = tk.Label(box, text=u"\u00d7", bg=Theme.FIELD,
-                                  fg=Theme.MUTED, font=_font(14), cursor="hand2",
-                                  padx=4, bd=0, highlightthickness=0)
+        # 用图标而不是字符 ×：字符的墨迹重心天生偏左上，怎么调 padx 都"左右不齐"
+        self.clear_btn = tk.Canvas(box, width=18, height=18, bg=Theme.FIELD,
+                                   highlightthickness=0, bd=0, cursor="hand2")
         self.clear_btn.bind("<Button-1>", lambda event: self.clear_search())
-        self.clear_btn.bind("<Enter>",
-                            lambda event: self.clear_btn.configure(fg=Theme.TEXT))
-        self.clear_btn.bind("<Leave>",
-                            lambda event: self.clear_btn.configure(fg=Theme.MUTED))
+        self.clear_btn.bind("<Enter>", lambda event: self._paint_clear_button(True))
+        self.clear_btn.bind("<Leave>", lambda event: self._paint_clear_button(False))
 
         self.entry = tk.Entry(box, font=_font(11), relief="flat", bd=0,
                               bg=Theme.FIELD, fg=Theme.FAINT,
@@ -5323,12 +5321,23 @@ class SearchWindow:
         self.placeholder_active = False
         self._sync_clear_button()
 
+    def _paint_clear_button(self, hover=False):
+        photo = _asset_icon("x-glass", 15,
+                            Theme.TEXT if hover else Theme.FAINT, Theme.FIELD)
+        if photo is None:
+            return
+        self.clear_btn.delete("all")
+        self.clear_btn.create_image(9, 9, image=photo, anchor="center")
+        self.clear_btn.image = photo
+
     def _sync_clear_button(self):
         visible = (not self.placeholder_active) and bool(self.entry.get().strip())
         if visible:
-            self.clear_btn.place(relx=1.0, x=-12, rely=0.5, anchor="e")
-            # 输入框比按钮后创建，默认盖在它上面；不显式抬一下，× 就被 Entry 压住了
-            self.clear_btn.lift()
+            self._paint_clear_button()
+            self.clear_btn.place(relx=1.0, x=-10, rely=0.5, anchor="e")
+            # 输入框比按钮后创建，默认盖在它上面；不显式抬一下，× 就被 Entry 压住了。
+            # Canvas 的 lift 是"抬画布内的图元"，这里要抬控件本身，走原始 Tcl raise
+            self.clear_btn.tk.call("raise", self.clear_btn._w)
         else:
             self.clear_btn.place_forget()
 
@@ -5423,7 +5432,8 @@ class SearchWindow:
     def schedule_search(self, event=None):
         if self.search_job:
             self.root.after_cancel(self.search_job)
-        self.search_job = self.root.after(240, self.run_search)
+        self.search_job = self.root.after(
+            240, lambda: self.run_search(remember=False))
 
     def _reset_results(self):
         self.tree.delete(*self.tree.get_children())
@@ -5446,7 +5456,9 @@ class SearchWindow:
             recent = list(_load_settings().get("recent") or [])
         except Exception:
             recent = []
-        recent = [item for item in recent if item != query]
+        # 去掉"半截词"：记 123 的时候，之前误记的 1、12 一并清掉
+        recent = [item for item in recent
+                  if item != query and not query.startswith(item)]
         recent.insert(0, query)
         _save_setting("recent", recent[:5])
         self._render_recent()
@@ -5464,6 +5476,17 @@ class SearchWindow:
             recent = []
         if not recent or self._query():
             return
+        # 先把「清空」贴到最右边占位，再从左往右排标签：先 pack 的优先占位，
+        # 这样标签再多也不会把清空挤着跑
+        clear = tk.Label(self.recent_bar, text=u"清空", bg=Theme.BG,
+                         fg=Theme.FAINT, font=_font(9), cursor="hand2",
+                         bd=0, highlightthickness=0)
+        clear.pack(side="right", padx=(6, 0))
+        clear.bind("<Button-1>", lambda event: self._clear_recent())
+        clear.bind("<Enter>", lambda event: clear.configure(fg=Theme.MUTED))
+        clear.bind("<Leave>", lambda event: clear.configure(fg=Theme.FAINT))
+        self.recent_chips.append(clear)
+
         tk.Label(self.recent_bar, text=u"最近搜索", bg=Theme.BG, fg=Theme.FAINT,
                  font=_font(9)).pack(side="left", padx=(0, 8))
         for word in recent[:5]:
@@ -5471,15 +5494,7 @@ class SearchWindow:
                         on_delete=self._forget_recent)
             chip.pack(side="left", padx=(0, 6))
             self.recent_chips.append(chip)
-        # 行尾的「清空」：一次性把整串最近搜索丢掉
-        clear = tk.Label(self.recent_bar, text=u"清空", bg=Theme.BG,
-                         fg=Theme.FAINT, font=_font(9), cursor="hand2",
-                         bd=0, highlightthickness=0)
-        clear.pack(side="left", padx=(4, 0))
-        clear.bind("<Button-1>", lambda event: self._clear_recent())
-        clear.bind("<Enter>", lambda event: clear.configure(fg=Theme.MUTED))
-        clear.bind("<Leave>", lambda event: clear.configure(fg=Theme.FAINT))
-        self.recent_chips.append(clear)
+
 
     def _forget_recent(self, word):
         """删掉一条最近搜索。"""
@@ -5512,7 +5527,12 @@ class SearchWindow:
         self._sync_clear_button()
         self.run_search()
 
-    def run_search(self):
+    def run_search(self, remember=True):
+        """执行检索。
+
+        remember=False 用于输入防抖触发的那次：用户还在打字，1、12、123 会连续
+        触发三次检索，如果每次都记一笔，最近搜索里就全是半截词。
+        """
         query = self._query()
         self._reset_results()
         if not query:
@@ -5524,7 +5544,8 @@ class SearchWindow:
         self.results = self.store.search(query)
         self._elapsed_ms = max(1, int((time.time() - started) * 1000))
         self._fill_results()
-        self._remember_query(query)
+        if remember:
+            self._remember_query(query)
         if self._visible_results():
             self._hide_empty()
             self.update_status(u"找到 %d 条结果" % len(self.results))
