@@ -51,3 +51,6 @@ _iconlab/
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# 品牌素材（非本程序资源，避免被 git add -A 顺手带走）
+assets/brand/
