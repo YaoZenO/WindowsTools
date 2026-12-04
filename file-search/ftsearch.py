@@ -2472,19 +2472,23 @@ class Chip(_BASE_CANVAS):
     原来是普通 Label，四四方方的，跟界面里其他圆角控件不是一套语言。
     """
 
+    X_ZONE = 16
+
     def __init__(self, master, text, command=None, under=None, height=22,
-                 pad_x=10, font_size=9, **kwargs):
+                 pad_x=10, font_size=9, on_delete=None, **kwargs):
         import tkinter.font as tkfont
         under = under or _under_of(master, Theme.BG)
         self._font = tkfont.Font(family=_ui_font_family or "TkDefaultFont",
                                  size=font_size)
-        width = self._font.measure(text) + pad_x * 2
+        width = self._font.measure(text) + pad_x * 2 + self.X_ZONE
         _BASE_CANVAS.__init__(self, master, width=width, height=height,
                               bg=under, highlightthickness=0, bd=0,
                               cursor="hand2", **kwargs)
         self.text = text
         self.command = command
+        self.on_delete = on_delete
         self.under = under
+        self._pad_x = pad_x
         self._chip_w = width
         self._chip_h = height
         self._hover = False
@@ -2503,6 +2507,11 @@ class Chip(_BASE_CANVAS):
         self._render()
 
     def _on_click(self, event=None):
+        # 右侧那一小条是删除区，其余部分点下去是"用这个词搜索"
+        if event is not None and event.x >= self._chip_w - self.X_ZONE:
+            if self.on_delete:
+                self.on_delete(self.text)
+            return
         if self.command:
             self.command(self.text)
 
@@ -2514,8 +2523,18 @@ class Chip(_BASE_CANVAS):
         if photo is not None:
             self.create_image(0, 0, image=photo, anchor="nw")
             self._keep.append(photo)
-        self.create_text(self._chip_w / 2.0, self._chip_h / 2.0, text=self.text,
-                         fill=Theme.MUTED, font=self._font)
+        text_w = self._chip_w - self.X_ZONE
+        self.create_text(self._pad_x, self._chip_h / 2.0, text=self.text,
+                         fill=Theme.MUTED, font=self._font, anchor="w")
+        # 右上角的 ×：两条 45 度短线，不画满，留一点呼吸
+        cx = self._chip_w - self.X_ZONE / 2.0 - 1
+        cy = 7
+        arm = 3
+        color = Theme.FAINT if not self._hover else Theme.MUTED
+        self.create_line(cx - arm, cy - arm, cx + arm, cy + arm, fill=color,
+                         width=1, capstyle="round")
+        self.create_line(cx - arm, cy + arm, cx + arm, cy - arm, fill=color,
+                         width=1, capstyle="round")
 
 
 class Segmented(_BASE_CANVAS):
@@ -4175,9 +4194,10 @@ def _capture_window_photo(widget):
         # 严格按 w*h*4 切：create_string_buffer 末尾多一个 NUL，
         # 不截断的话逐像素交换到最后一个像素会越界
         raw = bytearray(buf.raw[40:40 + width * height * 4])
-        for index in range(0, len(raw), 4):
-            raw[index], raw[index + 2] = raw[index + 2], raw[index]
-            raw[index + 3] = 255
+        # 用步长切片做 BGR→RGB 和补 alpha：逐像素循环要两百多毫秒，
+        # 这一步才是抓图慢的主因，切片是 C 层实现的，几十万像素也就几毫秒
+        raw[0::4], raw[2::4] = raw[2::4], bytes(raw[0::4])
+        raw[3::4] = b"\xff" * (width * height)
         # 造一张 RGBA PNG，交给 PhotoImage 读；直接 put 一百万个像素太慢
         stride = width * 4
         lines = b"".join(b"\x00" + bytes(raw[y * stride:(y + 1) * stride])
@@ -4496,8 +4516,13 @@ class SearchWindow:
                          bg=Theme.FIELD)
 
         self.clear_btn = tk.Label(box, text=u"\u00d7", bg=Theme.FIELD,
-                                  fg=Theme.FAINT, font=_font(14), cursor="hand2")
+                                  fg=Theme.MUTED, font=_font(14), cursor="hand2",
+                                  padx=4, bd=0, highlightthickness=0)
         self.clear_btn.bind("<Button-1>", lambda event: self.clear_search())
+        self.clear_btn.bind("<Enter>",
+                            lambda event: self.clear_btn.configure(fg=Theme.TEXT))
+        self.clear_btn.bind("<Leave>",
+                            lambda event: self.clear_btn.configure(fg=Theme.MUTED))
 
         self.entry = tk.Entry(box, font=_font(11), relief="flat", bd=0,
                               bg=Theme.FIELD, fg=Theme.FAINT,
@@ -4509,8 +4534,10 @@ class SearchWindow:
         self.entry.bind("<FocusOut>", self._on_focus_out)
         self.entry.bind("<KeyPress>", self._on_key_press)
         self.entry.bind("<Return>", lambda event: self.run_search())
-        self.entry.bind("<KeyRelease>", lambda event: (self.schedule_search(event),
-                                                       self._sync_recent_visibility()))
+        self.entry.bind("<KeyRelease>",
+                        lambda event: (self.schedule_search(event),
+                                       self._sync_recent_visibility(),
+                                       self._sync_clear_button()))
         self.entry.bind("<Down>", self._jump_to_results)
 
         # 最近搜索：固定占一行高度，内容可有可无。
@@ -5300,6 +5327,8 @@ class SearchWindow:
         visible = (not self.placeholder_active) and bool(self.entry.get().strip())
         if visible:
             self.clear_btn.place(relx=1.0, x=-12, rely=0.5, anchor="e")
+            # 输入框比按钮后创建，默认盖在它上面；不显式抬一下，× 就被 Entry 压住了
+            self.clear_btn.lift()
         else:
             self.clear_btn.place_forget()
 
@@ -5324,6 +5353,7 @@ class SearchWindow:
         self._reset_results()
         self._show_empty(self.EMPTY_TEXT)
         self._sync_recent_visibility()
+        self._sync_clear_button()
         self.update_status(u"就绪")
 
     # ------------------------------------------------------------ 状态与列表
@@ -5437,9 +5467,33 @@ class SearchWindow:
         tk.Label(self.recent_bar, text=u"最近搜索", bg=Theme.BG, fg=Theme.FAINT,
                  font=_font(9)).pack(side="left", padx=(0, 8))
         for word in recent[:5]:
-            chip = Chip(self.recent_bar, word, self._use_recent, under=Theme.BG)
+            chip = Chip(self.recent_bar, word, self._use_recent, under=Theme.BG,
+                        on_delete=self._forget_recent)
             chip.pack(side="left", padx=(0, 6))
             self.recent_chips.append(chip)
+        # 行尾的「清空」：一次性把整串最近搜索丢掉
+        clear = tk.Label(self.recent_bar, text=u"清空", bg=Theme.BG,
+                         fg=Theme.FAINT, font=_font(9), cursor="hand2",
+                         bd=0, highlightthickness=0)
+        clear.pack(side="left", padx=(4, 0))
+        clear.bind("<Button-1>", lambda event: self._clear_recent())
+        clear.bind("<Enter>", lambda event: clear.configure(fg=Theme.MUTED))
+        clear.bind("<Leave>", lambda event: clear.configure(fg=Theme.FAINT))
+        self.recent_chips.append(clear)
+
+    def _forget_recent(self, word):
+        """删掉一条最近搜索。"""
+        try:
+            recent = [w for w in (_load_settings().get("recent") or []) if w != word]
+        except Exception:
+            recent = []
+        _save_setting("recent", recent)
+        self._render_recent()
+
+    def _clear_recent(self):
+        """清空全部最近搜索。"""
+        _save_setting("recent", [])
+        self._render_recent()
 
     def _sync_recent_visibility(self):
         """输入框空着才画最近搜索；行高固定，所以这里只换内容，不改布局。"""
